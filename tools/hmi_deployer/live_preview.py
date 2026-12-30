@@ -20,7 +20,7 @@ from PySide6.QtQuickWidgets import QQuickWidget
 from PySide6.QtQml import QQmlComponent
 from PySide6.QtWidgets import QComboBox, QLabel, QMainWindow, QScrollArea, QSizePolicy, QToolBar, QWidget
 
-from schema.manifest import preview_entry
+from schema.manifest import preview_entry, theme_of
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 ZOOMS = ((0.5, "50 %"), (0.75, "75 %"), (1.0, "100 %"), (1.5, "150 %"))
@@ -28,8 +28,12 @@ ZOOMS = ((0.5, "50 %"), (0.75, "75 %"), (1.0, "100 %"), (1.5, "150 %"))
 # Hosts the app at its real size and scales the picture, not the layout.
 HOST_QML = """
 import QtQuick 2.15
+import Shadcn 1.0
 Item {
     id: host
+    property string colorMode: "dark"
+    onColorModeChanged: Theme.mode = colorMode
+    Component.onCompleted: Theme.mode = colorMode
     property real zoom: 1.0
     property int targetWidth: 1280
     property int targetHeight: 800
@@ -141,13 +145,13 @@ class LivePreviewWindow(QMainWindow):
         # back the cached component otherwise.
         self.quick.setSource(QUrl())
         engine.clearComponentCache()
-        self.quick.setContent(QUrl(), *self._host_object(width, height))
+        self.quick.setContent(QUrl(), *self._host_object(width, height, theme_of(manifest)))
         self._loaded = True
         self._show_verdict()
         self._apply_zoom()
         self.resize(min(width + 24, 1600), min(height + 80, 1000))
 
-    def _host_object(self, width, height):
+    def _host_object(self, width, height, theme):
         """Build the host item; returns (component, item), both kept alive."""
         component = QQmlComponent(self.quick.engine())
         component.setData(HOST_QML.encode(), QUrl.fromLocalFile(os.path.join(REPO_ROOT, "live_preview_host.qml")))
@@ -156,6 +160,7 @@ class LivePreviewWindow(QMainWindow):
             raise RuntimeError("; ".join(e.toString() for e in component.errors()))
         host.setProperty("targetWidth", width)
         host.setProperty("targetHeight", height)
+        host.setProperty("colorMode", theme)
         host.setProperty("entry", QUrl.fromLocalFile(self._entry))
         self._component, self._host = component, host
         return component, host

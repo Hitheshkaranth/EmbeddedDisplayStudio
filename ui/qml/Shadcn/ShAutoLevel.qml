@@ -71,6 +71,9 @@ Item {
             horizontalAlignment: Text.AlignRight
             font.family: Theme.fontFamily
             font.pixelSize: Math.max(7, Math.round(root._w * 0.14))
+            fontSizeMode: Text.HorizontalFit
+            minimumPixelSize: Math.min(8, font.pixelSize)
+            elide: Text.ElideRight
             font.weight: Theme.fontSemibold
             visible: text !== ""
         }

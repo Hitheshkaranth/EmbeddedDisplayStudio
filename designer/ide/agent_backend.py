@@ -32,6 +32,10 @@ SYSTEM_PROMPT = (
     "foreground: the bash tool waits for it to finish and you stop answering. Start it "
     "detached (PowerShell: Start-Process -WindowStyle Hidden ...; sh: nohup ... &), then "
     "check it with a short command that does exit.\n\n"
+    + ("This host uses Windows PowerShell 5.1. The bash tool also executes PowerShell: "
+       "do not use &&, head, heredocs, or POSIX shell syntax. Run one command at a time "
+       "in the existing project working directory; use the read/edit tools for files.\n\n"
+       if os.name == "nt" else "") +
     "What the Studio already does -- say so and stop, never rebuild it or read the "
     "Studio's own source to find out:\n"
     "- Live or simulated values on the screen: Simulate mode > Tag Lab > \"Simulate the "
@@ -277,7 +281,9 @@ class OpencodeBackend(AgentBackend):
 
         def work():
             url = attached.rstrip("/") if attached else server.start()
-            client = OpencodeClient(url, directory)
+            client = OpencodeClient(url, directory,
+                                    password=server.password if server else None,
+                                    username=server.username if server else None)
             models, default = client.providers()
             return client, models, default
 

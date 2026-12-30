@@ -129,6 +129,18 @@ _SIM_TAGS: dict[str, tuple] = {
     "sim.wind_speed":     (  0.0,    50.0,   1.30,  False, True ),
     "sim.baro":           ( 29.50,   30.50,  0.90,  True,  True ),
     "sim.low_fuel":       (  0.0,     1.0,   2.50,  False, False),  # boolean flash
+    # PFD takeoff / climb
+    "sim.gear_down":      (  0.0,     1.0,   1.50,  False, True ),   # boolean flash
+    "sim.flaps_lit":      (  0.0,     1.0,   0.80,  False, True ),   # boolean flash
+    "sim.gear_lit":       (  0.0,     1.0,   0.50,  False, True ),   # boolean flash
+    "sim.toga_lit":       (  0.0,     1.0,   0.30,  False, True ),   # boolean flash
+    "sim.sls_lit":        (  0.0,     1.0,   2.00,  False, True ),   # rarely flashes
+    "sim.fd_active":      (  0.0,     1.0,   0.10,  False, True ),   # always on
+    "sim.fd_mode":        (  0.0,     1.0,   0.00,  False, False),   # string: FD/NAV/LOC
+    "sim.ground_distance":(   0.0,   100.0,   0.50,  True,  True ),   # NM, slow climb
+    "sim.true_air_speed": (  80.0,   300.0,   0.45,  False, True ),   # TAS
+    "sim.oat_alt":        (-60.0,    -30.0,   0.50,  True,  True ),   # cold at altitude
+    "sim.fuel_pct":       ( 20.0,    95.0,   0.00,  True,  True ),   # fuel percentage
 }
 
 # A drive cycle rather than a sweep: sixty seconds that idle, pull away

@@ -236,21 +236,17 @@ class BackendProcessTests(unittest.TestCase):
         self.assertIsNotNone(frame)
         self.assertTrue(self.command({"id": "u", "cmd": "unsubscribe"})["ok"])
 
-    def test_frames_limit_and_sigterm(self):
+    def test_frames_limit(self):
         proc = subprocess.Popen(
             [sys.executable, self.script, "--listen", f"127.0.0.1:{self.cmd_port}",
              "--sink", f"127.0.0.1:{self.sink.getsockname()[1]}", "--period", "0.02", "--frames", "5"],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.assertEqual(proc.wait(timeout=10), 0)
-        # Drop the finished run's frames, or start() takes one of them as
-        # proof the new process is up and signals it before its handler exists.
-        self.sink.setblocking(False)
-        try:
-            while True:
-                self.sink.recvfrom(65536)
-        except BlockingIOError:
-            pass
-        self.sink.settimeout(3)
+        proc.stdout.close()
+        proc.stderr.close()
+
+    @unittest.skipIf(os.name == "nt", "Windows terminate does not deliver POSIX SIGTERM")
+    def test_sigterm_exits_cleanly(self):
         proc = self.start()
         proc.send_signal(signal.SIGTERM)
         self.assertEqual(proc.wait(timeout=10), 0)

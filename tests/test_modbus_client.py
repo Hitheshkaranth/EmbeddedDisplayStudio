@@ -22,7 +22,7 @@ import modbus
 
 def _build_mbap(txn_id: int, unit_id: int, fc: int, payload: bytes = b"") -> bytes:
     """Build a raw MBAP header + PDU frame (unit_id at byte 6)."""
-    mbap = struct.pack(">HHH", txn_id, 0, 5 + len(payload))
+    mbap = struct.pack(">HHH", txn_id, 0, 2 + len(payload))
     return mbap + struct.pack(">BB", unit_id, fc) + payload
 
 
@@ -31,7 +31,7 @@ def _build_read_response(txn_id: int, unit_id: int, fc: int, byte_count: int, da
     if isinstance(data, list):
         data = bytes(data)
     pdu = struct.pack(">BBB", unit_id, fc, byte_count) + data
-    return _build_mbap(txn_id, unit_id, fc, b"")[:6] + pdu
+    return struct.pack(">HHH", txn_id, 0, len(pdu)) + pdu
 
 
 def _build_read_reg_response(txn_id: int, unit_id: int, reg_count: int, values: list) -> bytes:
@@ -44,7 +44,7 @@ def _build_read_reg_response(txn_id: int, unit_id: int, reg_count: int, values: 
 def _build_exception_response(txn_id: int, unit_id: int, fc: int, exc_code: int) -> bytes:
     """Build a Modbus exception response."""
     pdu = struct.pack(">BBB", unit_id, fc | 0x80, exc_code)
-    return _build_mbap(txn_id, unit_id, fc, b"")[:6] + pdu
+    return struct.pack(">HHH", txn_id, 0, len(pdu)) + pdu
 
 
 # ---------------------------------------------------------------------------
@@ -78,14 +78,14 @@ class MBAPHelperTest(unittest.TestCase):
         frame = modbus._build_header(0xDEAD, 1, 3, b"\x02\x00")
         txn, _, length = struct.unpack(">HHH", frame[:6])
         self.assertEqual(txn, 0xDEAD)
-        self.assertEqual(length, 5 + 2)  # 5 (unit_id+FC+byte_count) + 2 payload
+        self.assertEqual(length, 2 + 2)  # unit id + function code + payload
 
     def test_parse_header(self):
         frame = modbus._build_header(0x1234, 5, 3, b"")
         txn, unit, length = modbus._parse_header(frame)
         self.assertEqual(txn, 0x1234)
         self.assertEqual(unit, 5)
-        self.assertEqual(length, 5)
+        self.assertEqual(length, 2)
 
     def test_parse_header_short(self):
         with self.assertRaises(modbus.ModbusError):
@@ -150,7 +150,7 @@ class ValueCodecTest(unittest.TestCase):
         self.assertEqual(val, 0x12345678)
 
     def test_decode_int32_little(self):
-        val = modbus.decode_value(b"\x78\x56\x34\x12", "int32", "little")
+        val = modbus.decode_value(b"\x56\x78\x12\x34", "int32", "little")
         self.assertEqual(val, 0x12345678)
 
     def test_decode_float32(self):

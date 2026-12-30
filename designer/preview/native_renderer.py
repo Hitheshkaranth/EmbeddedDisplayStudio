@@ -400,7 +400,9 @@ class NativeRenderer(QObject):
 
     def _on_error(self, job, error):
         if error == QProcess.FailedToStart and not job.done:
-            self._on_finished(job, -1, QProcess.CrashExit, "hmi-ui could not be started")
+            detail = job.process.errorString() if job.process is not None else ""
+            self._on_finished(job, -1, QProcess.CrashExit,
+                              "hmi-ui could not be started" + (f": {detail}" if detail else ""))
 
     def _on_finished(self, job, code, status, reason=None):
         if job.done:

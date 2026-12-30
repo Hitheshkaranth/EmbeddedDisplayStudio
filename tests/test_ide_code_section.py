@@ -71,6 +71,43 @@ class CodeSectionTests(unittest.TestCase):
         self.assertEqual(self.section.root(), self.dir)
         self.assertIn(os.path.join(self.dir, "src"), self.section.tree.visible_paths())
 
+    def test_modbus_handoff_saves_design_and_runs_actual_simulation(self):
+        from ide_v2_fixture import make_project
+        self.ws.project = make_project()
+        self.ws.file_path = os.path.join(self.dir, 'project.edsui')
+        self.ws.save()
+        self.assertTrue(self.section.generate_modbus('192.0.2.1'))
+        self.assertTrue(all(tag.startswith('mb.') for tag in self.ws.project.required_tags() if tag != '*'))
+        self.assertTrue(self.section.backend_pane.modbus_test_button.isEnabled())
+        self.section.backend_pane.modbus_test_requested()
+        self.assertTrue(_wait(lambda: self.section._modbus_worker is None, 20000))
+        self.assertTrue(os.path.isfile(os.path.join(self.dir, '.studio', 'modbus-test.json')))
+
+    def test_agent_design_changes_reach_canvas_without_losing_undo(self):
+        from designer.model.project import DesignerProject
+        self.ws.file_path = os.path.join(self.dir, 'project.edsui')
+        self.ws.save()
+        before = len(self.ws.project.pages)
+        project = DesignerProject.load(self.ws.file_path)
+        from designer.model.project import DesignerPage
+        project.pages.append(DesignerPage('agent_page', 'Agent page', []))
+        project.save(self.ws.file_path)
+        self.section._agent_edited(self.ws.file_path)
+        self.assertEqual(len(self.ws.project.pages), before + 1)
+        self.assertTrue(self.ws.undo_stack.isClean())
+        self.ws.undo_stack.undo()
+        self.assertEqual(len(self.ws.project.pages), before)
+
+    def test_unsaved_canvas_and_agent_edit_block_generation(self):
+        self.ws.file_path = os.path.join(self.dir, 'project.edsui')
+        self.ws.save()
+        self.ws.add_widget('ShButton')
+        self.section._agent_edited(self.ws.file_path)
+        self.assertTrue(self.ws._external_design_conflict)
+        self.assertEqual(self.ws.generate(), [])
+        self.ws.save()
+        self.assertFalse(self.ws._external_design_conflict)
+
     def test_agent_starts_when_shown(self):
         self.ws.designChanged.emit()
         self.assertEqual(self.backend.calls, [])

@@ -1778,6 +1778,7 @@ class DesignerWorkspace(QWidget):
     def load_file(self, path):
         try:
             self.project = DesignerProject.load(path); self.file_path = os.path.abspath(path); self.bundle_dir = os.path.dirname(self.file_path)
+            self._external_design_conflict = False
             self._drop_unrunnable_actions(self.project)
             self.scene.project_dir = self.bundle_dir
             self.current_page_index = 0; self._clear_undo(); self._load_page(); self.message.emit(f"Opened {path}")
@@ -1887,7 +1888,7 @@ class DesignerWorkspace(QWidget):
             self.bundle_dir = os.path.dirname(os.path.abspath(self.file_path))
             self.scene.project_dir = self.bundle_dir
         try:
-            self.project.save(self.file_path); self.undo_stack.setClean(); self.message.emit(f"Saved {self.file_path}"); return True
+            self.project.save(self.file_path); self.undo_stack.setClean(); self._external_design_conflict = False; self.message.emit(f"Saved {self.file_path}"); return True
         except OSError as exc:
             QMessageBox.critical(self, "Could not save UI", str(exc)); return False
 
@@ -2542,6 +2543,10 @@ class DesignerWorkspace(QWidget):
         return True
 
     def generate(self):
+        if getattr(self, "_external_design_conflict", False):
+            self.message.emit("Resolve the coding agent's external design changes before generating or deploying: "
+                              "reopen the design to use them, or explicitly save the canvas to keep your edits.")
+            return []
         if not self.ensure_bundle(): return []
         if not self.save(): return []
         try:

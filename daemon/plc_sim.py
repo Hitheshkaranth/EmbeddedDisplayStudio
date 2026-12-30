@@ -46,6 +46,8 @@ class Plc:
                 n = 2 if cfg.get("type") in ("int32", "uint32", "float32") else 1
                 for k in range(n):
                     self.owner[kind][int(cfg.get("address", 0)) + k] = (name, cfg, k, i * 1.7)
+                    if cfg.get("writable"):
+                        self.held[kind][int(cfg.get("address", 0)) + k] = 0
                 self.count += 1
 
     def ramp_raw(self, cfg, shift):
@@ -57,7 +59,8 @@ class Plc:
         if cfg.get("enum"):
             return int(t / 4.0) % len(cfg["enum"])
         phase = (t % PERIOD_S) / PERIOD_S            # triangle 0..100..0 (engineering units)
-        eng = 200.0 * (phase if phase < 0.5 else 1 - phase)
+        low, high = float(cfg.get("sim_min", 0)), float(cfg.get("sim_max", 100))
+        eng = low + 2.0 * (high - low) * (phase if phase < 0.5 else 1 - phase)
         raw = (eng - cfg.get("offset", 0)) / (cfg.get("scale", 1) or 1)
         if ttype == "float32":
             return raw

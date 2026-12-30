@@ -99,6 +99,16 @@ if [ -f "$HMI_HWD_DEFAULTS" ]; then
     set +a
 fi
 
+# Resolve after operator overrides. A release carries its own map so install
+# and rollback select the hardware contract together with the screen.
+if [ -n "${HMI_HWD_CONFIG:-}" ]; then
+    HWD_CONFIG="$HMI_HWD_CONFIG"
+elif [ -f "${HMI_ROOT}/opt/hmi_apps/current/hwd.json" ]; then
+    HWD_CONFIG="${HMI_ROOT}/opt/hmi_apps/current/hwd.json"
+else
+    HWD_CONFIG="${HMI_ROOT}/etc/hmi/hwd.json"
+fi
+
 # HMI_HWD_ARGS is intentionally unquoted so multiple space-separated arguments
 # expand into separate words.
 _extra="${HMI_HWD_ARGS:-}"

@@ -83,13 +83,49 @@ carries no session and always passes. Deltas for a part id seen before its
 
 ## opencode integration
 
-* Binary: `$OPENCODE_BIN`, else `opencode` on PATH (on Windows `opencode.cmd`
+### Image-to-hardware handoff
+
+AI Design accepts image attachments and saves the applied brief and reference
+images in `.studio/design/`. Code uses the same project folder and includes
+that handoff in the coding agent's context. Use **Implement Modbus backend**
+for the panel's `hwd.json` path; the separate `backend/backend.py` UDP scaffold
+is not automatically started by the panel.
+
+In Code → Backend, **Generate Modbus map...** saves the map and rebinds both
+display values and output actions. Existing carrier settings are preserved.
+**Test against PLC** runs the Python hardware daemon against an isolated local
+TCP PLC simulator, checks telemetry and writable outputs, and saves
+`.studio/modbus-test.json`. It never connects to the configured physical PLC.
+Deployment requires a passing report for the current design and hardware map;
+editing either requires another test. This verifies the software mapping, not
+the physical PLC's register contract.
+
+Coding-agent design edits refresh the canvas when it has no unsaved changes.
+Conflicting canvas edits block generation/deployment until explicitly resolved.
+
+The updated target launcher reads `hwd.json` from the active release unless
+the operator explicitly sets `HMI_HWD_CONFIG`. The installer restarts the hardware
+daemon before the screen, including on rollback. Existing panels must receive
+the updated `hmi-install` and `hmi-hwd-launch` through provisioning before using
+this release-bound hardware configuration. No physical HMI deployment is implied
+by a successful desktop simulation.
+
+* This integration uses the OpenCode v1 HTTP API. For a workspace-local copy,
+  run `npm install --prefix .tools/opencode opencode-ai@1 --no-save --package-lock=false`.
+  Global OpenCode v2 uses a different API and is not compatible with this backend.
+* Binary: `$OPENCODE_BIN`, else `.tools/opencode/node_modules/.bin/opencode`,
+  else `opencode` on PATH (on Windows `opencode.cmd`
   from `%APPDATA%\npm`). Missing -> the panel says how to install it
-  (`npm i -g opencode-ai`) and stays usable as a read-only transcript.
+  (`npm i -g opencode-ai@1`) and stays usable as a read-only transcript.
 * One server per Studio: `opencode serve --hostname 127.0.0.1 --port 0`,
-  base URL parsed from the line `opencode server listening on http://...`.
+  base URL parsed from either `opencode server listening on http://...`
+  or `server listening on http://...` (ANSI colour codes are stripped).
   `$OPENCODE_URL` attaches to an already running server instead. The child
   is stopped when the Studio exits (and when the section is destroyed).
+* Managed servers receive a random password unless `OPENCODE_SERVER_PASSWORD`
+  is already set. HTTP requests and event streams use Basic authentication;
+  `OPENCODE_SERVER_USERNAME` defaults to `opencode`. Attached servers use
+  these same environment variables. Passwords are redacted from startup logs.
 * Every request carries `?directory=<project root>`, which is how opencode
   scopes sessions, file tools and the event stream to the project.
 * Session: created lazily on first send (`POST /session`), "New chat"

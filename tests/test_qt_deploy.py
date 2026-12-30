@@ -81,6 +81,7 @@ class RemoteCommands(unittest.TestCase):
             assert_sh_syntax(self, command)
 
     @unittest.skipUnless(_BASH, "needs a bash")
+    @unittest.skipIf(os.name == "nt", "runtime probe requires the panel's POSIX shell environment")
     def test_check_runs_to_the_end_with_stdin_left_open(self):
         """Over ssh, stdin never closes: a probe that reads it hangs the check
         (the installer grep once lost its file to quoting and did just that)."""
@@ -90,10 +91,16 @@ class RemoteCommands(unittest.TestCase):
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
             )
             try:
-                out, _ = proc.communicate(timeout=30)
+                # communicate() closes stdin, defeating this regression test.
+                proc.wait(timeout=30)
+                out = proc.stdout.read()
             except subprocess.TimeoutExpired:
                 proc.kill()
+                proc.wait()
                 self.fail(f"{binding} check blocked on stdin")
+            finally:
+                proc.stdin.close()
+                proc.stdout.close()
             items = [parse_runtime_line(line) for line in out.splitlines()]
             self.assertEqual(
                 [item[0] for item in items if item],

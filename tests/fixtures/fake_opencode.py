@@ -17,6 +17,7 @@ Environment knobs:
     FAKE_OPENCODE_DROP_AFTER=N close each event stream after N events
                                (server.connected counts as the first)
 """
+import base64
 import json
 import os
 import queue
@@ -54,6 +55,17 @@ def broadcast(lines):
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
+    def _authorized(self):
+        if not os.environ.get("FAKE_OPENCODE_AUTH"):
+            return True
+        credentials = (os.environ.get("OPENCODE_SERVER_USERNAME", "opencode") + ":"
+                       + os.environ.get("OPENCODE_SERVER_PASSWORD", ""))
+        expected = "Basic " + base64.b64encode(credentials.encode()).decode()
+        if self.headers.get("Authorization") == expected:
+            return True
+        self._json(401, {"message": "Unauthorized"})
+        return False
+
     def log_message(self, *args):
         pass
 
@@ -77,6 +89,8 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
+        if not self._authorized():
+            return
         path = self._record(None)
         if path == "/_requests":
             return self._json(200, REQUESTS[:-1])
@@ -96,6 +110,8 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(404, {"name": "NotFound", "message": f"no route {path}"})
 
     def do_POST(self):
+        if not self._authorized():
+            return
         length = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(length) if length else b""
         try:
@@ -163,7 +179,8 @@ def main(argv):
     server.daemon_threads = True
     print("Warning: OPENCODE_SERVER_PASSWORD is not set; server is unsecured.", flush=True)
     if not os.environ.get("FAKE_OPENCODE_SILENT"):
-        print(f"opencode server listening on http://127.0.0.1:{server.server_address[1]}", flush=True)
+        prefix = "server" if os.environ.get("FAKE_OPENCODE_AUTH") else "opencode server"
+        print(f"{prefix} listening on http://127.0.0.1:{server.server_address[1]}", flush=True)
     server.serve_forever()
 
 

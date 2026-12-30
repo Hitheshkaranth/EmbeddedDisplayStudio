@@ -13,15 +13,16 @@ rebuilt here whenever the Designer reports a change.
 from __future__ import annotations
 
 import os
+import copy
 
-from PySide6.QtCore import QSettings, QSize, Qt, Signal
+from PySide6.QtCore import QSettings, QSize, Qt, Signal, QThread
 from PySide6.QtWidgets import (
     QFileDialog, QLabel, QMessageBox, QSizePolicy, QSplitter, QTabWidget, QToolBar, QVBoxLayout,
     QWidget,
 )
 
 from designer.ide.agent_backend import OpencodeBackend
-from designer.ide.agent_context import design_brief, quick_actions
+from designer.ide.agent_context import design_brief, quick_actions, QuickAction
 from designer.ide.agent_panel import AgentPanel
 from designer.ide.backend_scaffold import BACKEND_DIR, write_scaffold
 from designer.ide.design_index import DesignIndex
@@ -49,6 +50,22 @@ SETTINGS_ROOT_KEY = "codeSection/root"
 FILES_TAB, WIDGETS_TAB, OUTLINE_TAB, BACKEND_TAB = 0, 1, 2, 3
 
 
+class ModbusCheckWorker(QThread):
+    result = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, root, parent=None):
+        super().__init__(parent)
+        self.root = root
+
+    def run(self):
+        from designer.ide.modbus_check import check_project
+        try:
+            self.result.emit(check_project(self.root))
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
 class CodeSection(QWidget):
     """Signals:
         message(str): status-line text from any of the pieces.
@@ -66,6 +83,7 @@ class CodeSection(QWidget):
         self._manual_root = ""
         self._followed_bundle = None
         self._agent_started = False
+        self._modbus_worker = None
         self._index = DesignIndex.build(None)
         # Live values: the Studio's TagEngine while it is receiving, else
         # the simulator, so the Backend pane always shows moving numbers.
@@ -171,6 +189,7 @@ class CodeSection(QWidget):
         path = os.path.abspath(path) if path else ""
         self.tree.set_root(path)
         self.tabs.set_root(path)
+        self.backend_pane.set_bundle_dir(path)
         self._root_label.setText(path or "No project folder")
         self._root_label.setToolTip(path)
         if self._agent_started:
@@ -256,6 +275,8 @@ class CodeSection(QWidget):
         calls this on exit; unsaved editors are the caller's to ask about."""
         self.agent.backend().stop()
         self.simulator.stop()
+        if self._modbus_worker is not None:
+            self._modbus_worker.wait(20000)
         if self._engine_source is not None:
             self._engine_source.stop()
 
@@ -356,6 +377,8 @@ class CodeSection(QWidget):
         self.outline.sourceRequested.connect(self._open_widget_source)
         self.backend_pane.tagActivated.connect(self._tag_activated)
         self.backend_pane.scaffoldRequested.connect(lambda: self.generate_backend())
+        self.backend_pane.modbusGenerateRequested.connect(self.generate_modbus)
+        self.backend_pane.modbusTestRequested.connect(self.test_modbus)
         self.backend_pane.message.connect(self.message)
         ws.scene.selectionIdsChanged.connect(lambda _ids: self._update_quick_actions())
         ws.pageChanged.connect(lambda _i: self._update_quick_actions())
@@ -369,6 +392,70 @@ class CodeSection(QWidget):
         self._tab_changed(self.tabs.currentIndex())
 
     # ---------------------------------------------------------------- slots
+
+    def generate_modbus(self, host=None):
+        from designer.ide.modbus_map import ask_host, generate_map, apply_map, write_hwd, template_path
+        if host is None:
+            host, accepted = ask_host(self)
+            if not accepted:
+                return False
+        ws = self.workspace
+        if not ws.ensure_bundle() or not ws.save():
+            return False
+        self._sync_root()
+        # Hardware and design must belong to the same bundle, never a manually
+        # opened folder from another project.
+        if os.path.abspath(self.root()) != os.path.abspath(ws.bundle_dir):
+            self.message.emit("Open the design's project folder before generating its map")
+            return False
+        try:
+            project = copy.deepcopy(ws.project)
+            mapping = generate_map(project, host)
+            if not mapping["modbus"]["tags"]:
+                raise ValueError("Bind the design's values and actions to tags first")
+            apply_map(project, mapping)
+            write_hwd(self.root(), mapping, template_path())
+            ws.load_project(project, label="Generate Modbus map")
+            if not ws.save():
+                return False
+            self.rebuild_index()
+            self.tree.refresh()
+            self.open_file(os.path.join(self.root(), "hwd.json"))
+            self.message.emit(f"Modbus map saved: {len(mapping['modbus']['tags'])} tags. Run Test against PLC next.")
+            return True
+        except (OSError, ValueError) as exc:
+            self.message.emit(f"Modbus map failed: {exc}")
+            return False
+
+    def test_modbus(self):
+        if self._modbus_worker is not None:
+            return
+        if self.tabs.dirty_paths() or not self.workspace.undo_stack.isClean():
+            self.message.emit("Save the design and code before testing Modbus")
+            return
+        worker = ModbusCheckWorker(self.root(), self)
+        self._modbus_worker = worker
+        self.backend_pane.modbus_test_button.setEnabled(False)
+        self.message.emit("Testing the project daemon against a local Modbus TCP simulator...")
+        worker.result.connect(self._modbus_test_passed)
+        worker.failed.connect(lambda detail: self.message.emit("Modbus test failed: " + detail))
+        worker.finished.connect(self._modbus_test_finished)
+        worker.start()
+
+    def _modbus_test_passed(self, result):
+        if self._modbus_worker is None or self._modbus_worker.root != self.root():
+            self.message.emit("Modbus test completed for the previous project; its report is saved there")
+            return
+        self.message.emit(f"Modbus passed: {len(result['tags'])} tags read, "
+                          f"{len(result['writes'])} writes verified. Report: .studio/modbus-test.json")
+        self.tree.refresh()
+        self.open_file(os.path.join(self.root(), ".studio", "modbus-test.json"))
+
+    def _modbus_test_finished(self):
+        worker, self._modbus_worker = self._modbus_worker, None
+        self.backend_pane.set_bundle_dir(self.root())
+        if worker is not None:
+            worker.deleteLater()
 
     def _sync_root(self) -> None:
         """Follows the design's bundle folder: a newly opened design moves the
@@ -392,10 +479,32 @@ class CodeSection(QWidget):
         return widget.id if widget is not None else ""
 
     def _design_brief(self) -> str:
-        return design_brief(self._index, self._selected_id())
+        text = design_brief(self._index, self._selected_id())
+        if os.path.isfile(os.path.join(self.root(), ".studio", "design", "brief.json")):
+            text += ("\n\n## Image design handoff\nThe original brief and image references are saved in "
+                     ".studio/design/brief.json. Read them before implementing the backend. "
+                     "Use the design's tags and actions as the interface contract.")
+        text += ("\n\n## Backend verification\nFor Modbus, implement the project-local hwd.json "
+                 "consumed by hmi-hwd and keep project.edsui bindings/actions consistent. "
+                 "The Backend pane's Test against PLC verifies it against a real local Modbus TCP "
+                 "simulator. Rerun it after changes. backend/backend.py is a separate custom UDP "
+                 "service scaffold; it is not automatically started by the panel's hardware daemon.")
+        checker = os.path.join(os.path.dirname(__file__), "modbus_check.py")
+        text += f' Run python "{checker}" "{self.root()}" to verify and save the simulation report.'
+        return text
 
     def _update_quick_actions(self) -> None:
-        self.agent.set_quick_actions(quick_actions(self._index, self._selected_id()))
+        actions = quick_actions(self._index, self._selected_id())
+        if self._index.tags():
+            actions.append(QuickAction("Implement Modbus backend",
+                "Implement the Modbus backend for this design in project-local hwd.json. "
+                "Read .studio/design/brief.json if present. Preserve the screen layout and "
+                "existing hardware settings. Map both displayed values and control actions, "
+                "keep existing mb. names and register assignments, and verify all writes. "
+                "Use the supplied PLC address; ask if it is missing. Do not invent a physical "
+                "PLC address or claim hardware testing. Finish by running the local Modbus "
+                "simulator verification described in the design context."))
+        self.agent.set_quick_actions(actions)
 
     def _open_widget_source(self, widget_id: str, line: int) -> None:
         path = getattr(self.workspace, "file_path", "") or ""
@@ -441,7 +550,20 @@ class CodeSection(QWidget):
         # silently diverge (reloading would drop the Designer's undo history).
         design = getattr(self.workspace, "file_path", "")
         if design and os.path.normcase(os.path.abspath(path)) == os.path.normcase(os.path.abspath(design)):
-            self.message.emit("The agent changed project.edsui on disk; reopen it in the Designer to see the change")
+            if not self.workspace.undo_stack.isClean():
+                self.workspace._external_design_conflict = True
+                self.message.emit("Agent changed project.edsui; save or discard your canvas edits before reloading it")
+                return
+            from designer.model.project import DesignerProject
+            try:
+                project = DesignerProject.load(design)
+                self.workspace.load_project(project, label="Apply coding agent changes")
+                self.workspace.undo_stack.setClean()
+                self.workspace._external_design_conflict = False
+                self.rebuild_index()
+                self.message.emit("Coding agent changes loaded into the Designer")
+            except (OSError, ValueError) as exc:
+                self.message.emit(f"Agent design could not be loaded: {exc}")
 
     def _file_saved(self, path: str) -> None:
         self.message.emit(f"Saved {os.path.basename(path)}")

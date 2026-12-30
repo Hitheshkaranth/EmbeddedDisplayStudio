@@ -61,7 +61,7 @@ def _build_header(transaction_id: int, unit_id: int, function_code: int,
     Returns:
         Bytes suitable for transmission over TCP.
     """
-    mbap = struct.pack(">HHH", transaction_id, 0, 5 + len(payload))
+    mbap = struct.pack(">HHH", transaction_id, 0, 2 + len(payload))
     return mbap + struct.pack(">BB", unit_id, function_code) + payload
 
 
@@ -164,8 +164,8 @@ def decode_value(data: bytes, type_name: str, word_order: str = "big") -> int:
     if type_name in ("int32", "uint32", "float32"):
         raw_bytes = data[:4]
         if word_order == "little":
-            # Reverse all bytes for little-endian 32-bit
-            raw_bytes = raw_bytes[::-1]
+            # Word order swaps 16-bit registers; bytes within each stay big-endian.
+            raw_bytes = raw_bytes[2:4] + raw_bytes[0:2]
         fmt, _ = _TYPE_INFO[type_name]
         return struct.unpack(fmt, raw_bytes)[0]
     raise ValueError("Unknown type: %s" % type_name)
@@ -316,6 +316,7 @@ class ModbusTcpClient:
 
             # Read remaining bytes (length is in byte 4-5 of MBAP header).
             _, _, total_len = _parse_header(response)
+            total_len += 6  # MBAP length counts bytes following its first six bytes.
             while len(response) < total_len:
                 try:
                     chunk = self._sock.recv(min(total_len - len(response), 1024))

@@ -41,11 +41,11 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 # ---------------------------------------------------------------------------
 try:
     from . import modbus as _modbus_mod
-    from .modbus import decode_value, register_count, scale_read
+    from .modbus import decode_value, register_count, scale_read, scale_write, encode_value
 except ImportError:
     try:
         import modbus as _modbus_mod
-        from modbus import decode_value, register_count, scale_read
+        from modbus import decode_value, register_count, scale_read, scale_write, encode_value
     except ImportError:
         _modbus_mod = None
         decode_value = None
@@ -1305,12 +1305,22 @@ class CommandProtocol(asyncio.DatagramProtocol):
                 self._send_nack(msg_id, ERR_NOT_WRITABLE, addr)
             return
         value = msg.get("value")
-        if value not in (0, 1, True, False):
+        modbus_spec = getattr(self._daemon, "_modbus_tags", {}).get(tag, {})
+        holding = modbus_spec.get("kind") == "holding"
+        if holding:
+            try:
+                value = modbus_raw_for_write(modbus_spec, value)
+                valid = isinstance(value, (int, float)) and math.isfinite(value)
+            except (ValueError, TypeError):
+                valid = False
+        else:
+            valid = value in (0, 1, True, False)
+        if not valid:
             self._daemon.error_count += 1
             if msg_id:
                 self._send_nack(msg_id, ERR_BAD_VALUE, addr)
             return
-        int_val = int(bool(value))
+        int_val = value if holding else int(bool(value))
         try:
             self._daemon.gpio_write(tag, int_val)
             if msg_id:
@@ -2059,7 +2069,14 @@ class HwDaemon:
                 # outside the enum is rejected (bad_value) rather than written.
                 write_value = modbus_raw_for_write(tcfg, value)
                 raw = scale_write(write_value, type_name, tcfg["scale"], tcfg["offset"])
-                client.write_single_register(address, raw)
+                encoded = encode_value(raw, type_name)
+                words = [int.from_bytes(encoded[i:i + 2], "big") for i in range(0, len(encoded), 2)]
+                if tcfg["word_order"] == "little":
+                    words.reverse()
+                if len(words) == 1:
+                    client.write_single_register(address, words[0])
+                else:
+                    client.write_multiple_registers(address, words)
                 self.tags.set(tag, scale_read(raw, type_name, tcfg["scale"], tcfg["offset"]))
         except Exception:
             # Re-raise so the caller can count the error.

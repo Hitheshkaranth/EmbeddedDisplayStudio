@@ -372,9 +372,12 @@ def paint_auto_level(painter, rect, props, ctx):
                     (str(_prop(props, "bottomLabel", "E")), 0.0)):
         if text:
             y = top + bar_h * (1 - f)
+            size = max(7, int(w * 0.14))
+            while size > 8 and QFontMetrics(_painter_font(painter, size, WEIGHT_SEMIBOLD)).horizontalAdvance(text) > label_w:
+                size -= 1
             _text(painter, QRectF(rect.left(), y - h * 0.05, label_w, h * 0.1), text,
-                  size=max(7, int(w * 0.14)), color=auto("line"), weight=WEIGHT_SEMIBOLD,
-                  flags=Qt.AlignRight | Qt.AlignVCenter, elide=False)
+                  size=size, color=auto("line"), weight=WEIGHT_SEMIBOLD,
+                  flags=Qt.AlignRight | Qt.AlignVCenter, elide=True)
 
     if str(_prop(props, "icon", "")):
         size = w * 0.3

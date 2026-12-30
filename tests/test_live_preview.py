@@ -46,6 +46,42 @@ def _bundle(widgets, width=640, height=400):
 
 
 class LivePreviewWindowTests(unittest.TestCase):
+    def test_level_labels_fit_a_narrow_instrument(self):
+        bundle, manifest = _bundle([DesignerWidget(
+            'ShAutoLevel', 'level', {'x': 20, 'y': 20, 'width': 143, 'height': 350},
+            {'topLabel': 'Full', 'midLabel': 'Half', 'bottomLabel': 'Empty'})])
+        window = LivePreviewWindow()
+        self.addCleanup(window.close)
+        window.load(bundle, manifest, None, lambda *_: None)
+        window.show()
+        QTest.qWait(100)
+        def descendants(item):
+            for child in item.childItems():
+                yield child
+                yield from descendants(child)
+        labels = [c for c in descendants(window.app_item())
+                  if c.property('text') in ('Full', 'Half', 'Empty')]
+        self.assertEqual(len(labels), 3)
+        for label in labels:
+            self.assertLessEqual(label.property('paintedWidth'), label.property('width') + 1,
+                                 label.property('text'))
+
+    def test_project_theme_is_applied_and_updates_on_reload(self):
+        bundle, manifest = _bundle([])
+        # Read the actual singleton in the app's engine, not the host's input.
+        with open(os.path.join(bundle, manifest['entry']), 'w', encoding='utf-8') as handle:
+            handle.write('import QtQuick 2.15\nimport Shadcn 1.0\n'
+                         'Rectangle { property string activeTheme: Theme.mode; color: Theme.background }')
+        window = LivePreviewWindow()
+        self.addCleanup(window.close)
+        for theme in ('dark', 'light', 'dark'):
+            manifest['theme'] = theme
+            window.load(bundle, manifest, None, lambda *_: None)
+            self.app.processEvents()
+            self.assertIsNotNone(window.app_item(), window.errors())
+            self.assertEqual(window.app_item().property('activeTheme'), theme)
+            self.assertEqual(window.errors(), [])
+
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])

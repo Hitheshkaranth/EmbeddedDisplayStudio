@@ -22,7 +22,7 @@ from designer.model import DesignerBinding, DesignerPage, DesignerProject, Desig
 from designer.preview import NativeRenderer, find_hmi_ui, kit_dir  # noqa: E402
 from designer.preview.native_renderer import page_key  # noqa: E402
 
-BIN = REPO_ROOT / "native" / "hmi-ui" / "out" / "hmi-ui"
+BIN = Path(find_hmi_ui() or (REPO_ROOT / "native" / "hmi-ui" / "out" / "hmi-ui"))
 
 
 def _wait_ready(renderer, key, timeout_ms=15000):
@@ -139,6 +139,7 @@ class NativeRendererBehaviourTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication(sys.argv)
 
+    @unittest.skipIf(os.name == "nt", "failure fixture requires POSIX /bin/false")
     def test_failed_render_emits_failed_and_caches_null(self):
         # A binary that exists, runs and exits non-zero without a PNG.
         false = "/bin/false" if os.path.isfile("/bin/false") else "/usr/bin/false"

@@ -5,6 +5,7 @@ normalizer runs on a recorded stream (tests/fixtures/opencode_events_edit.sse)
 and the client/backend run against tests/fixtures/fake_opencode.py.
 """
 import json
+import io
 import os
 import sys
 import threading
@@ -247,6 +248,20 @@ class ServerAndClientTests(unittest.TestCase):
 
 
 class ServerFailureTests(unittest.TestCase):
+    def test_startup_banner_versions_and_password_redaction(self):
+        from types import SimpleNamespace
+
+        for prefix in ("opencode server listening on ", "server listening on "):
+            with self.subTest(prefix=prefix):
+                server = oc.OpencodeServer()
+                server.password = "test-server-secret"
+                output = (f"\x1b[32m{prefix}http://127.0.0.1:63796\x1b[0m\n"
+                          "server password test-server-secret\n")
+                server._drain(SimpleNamespace(stdout=io.StringIO(output)))
+                self.assertTrue(server._heard.is_set())
+                self.assertEqual(server._listening, "http://127.0.0.1:63796")
+                self.assertNotIn(server.password, server.output_tail())
+
     def setUp(self):
         self.saved = {k: os.environ.get(k) for k in ("FAKE_OPENCODE_FAIL", "FAKE_OPENCODE_SILENT")}
 
@@ -294,6 +309,22 @@ class ServerFailureTests(unittest.TestCase):
 
 
 class OpencodeBackendTests(unittest.TestCase):
+    def test_authenticated_server_requests_and_stream(self):
+        from unittest.mock import patch
+
+        with patch.dict(os.environ, {"FAKE_OPENCODE_AUTH": "1",
+                                     "OPENCODE_SERVER_USERNAME": "studio-test"}):
+            self.backend.start(str(REPO_ROOT))
+            self.assertTrue(self._wait(lambda: self.backend.state() == READY), self.states)
+            server = self.backend._server
+            with self.assertRaises(oc.OpencodeError):
+                oc.OpencodeClient(server.url, str(REPO_ROOT), password="wrong").create_session()
+            self.backend.send("exercise authenticated prompt")
+            self.assertTrue(self._wait(lambda: any(e["type"] == "idle" for e in self.events)),
+                            self.events)
+            self.assertTrue(any(e["type"] == "text" for e in self.events))
+            self.assertNotIn(server.password, server.output_tail())
+
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication(sys.argv)

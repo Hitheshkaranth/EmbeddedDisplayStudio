@@ -941,6 +941,18 @@ select_gui_service() {
 # Returns: the restart command's status
 # Exits:   never
 run_restart() {
+    # The current release's map belongs to its screen. Refresh it on install
+    # and rollback; custom restart hooks own their own service lifecycle.
+    if [ -z "${HMI_RESTART_CMD:-}" ]; then
+        if [ -f "${CURRENT_LINK}/hwd.json" ]; then
+            if ! systemctl restart hmi-hwd.service 9>&-; then
+                step "restart-hwd" "fail" "hardware daemon could not load the release map"
+                return 1
+            fi
+        elif systemctl cat hmi-hwd.service >/dev/null 2>&1 && systemctl is-active --quiet hmi-hwd.service; then
+            systemctl restart hmi-hwd.service 9>&- || return 1
+        fi
+    fi
     _rs_cmd="${HMI_RESTART_CMD:-systemctl restart ${HMI_GUI_SERVICE}}"
     log "INFO" "restarting GUI via: ${_rs_cmd}"
     eval "$_rs_cmd" 9>&-

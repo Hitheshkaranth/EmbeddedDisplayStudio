@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
+import tempfile
 import sys
 
 if __package__ in (None, ""):
@@ -74,6 +74,10 @@ def generate_map(project, host: str, port: int = 502, unit_id: int = 1):
     """
     # Every bound value: (widget, prop, binding). Only a tag (not the
     # alarm table's "*" wildcard) is bound to something to map.
+    if not isinstance(host, str) or not host.strip():
+        raise ValueError("PLC host is required")
+    if not 1 <= port <= 65535 or not 0 <= unit_id <= 255:
+        raise ValueError("Invalid Modbus port or unit id")
     bounds = []
     for page in getattr(project, "pages", []) or []:
         for widget in page.walk():
@@ -100,8 +104,20 @@ def generate_map(project, host: str, port: int = 502, unit_id: int = 1):
         if tag not in seen or (seen[tag] == ("input", "uint16", None) and found != seen[tag]):
             seen[tag] = found
 
+    # Outputs may only appear in actions, without a display binding.
+    for page in getattr(project, "pages", []) or []:
+        for widget in page.walk():
+            for action in widget.actions.values():
+                for act in action.all():
+                    if act.kind in ("write", "pulse") and act.tag and act.tag not in seen:
+                        boolean = act.kind == "pulse" or isinstance(act.value, bool)
+                        seen[act.tag] = ("coil" if boolean else "holding",
+                                         "bool" if boolean else "float32", None)
+
     for tag, (kind, type_name, enum) in seen.items():
-        new_name = f"mb.{tag}"
+        new_name = tag if tag.startswith("mb.") else f"mb.{tag}"
+        if new_name in tags:
+            raise ValueError(f"Tags collide after Modbus mapping: {tag} -> {new_name}")
         rebind[tag] = new_name
         span2 = type_name in ("int32", "uint32", "float32")
         address, _ = _assign(used, kind, span2)  # 32-bit types take two
@@ -110,6 +126,8 @@ def generate_map(project, host: str, port: int = 502, unit_id: int = 1):
             "address": address,
             "type": type_name,
         }
+        if kind in ("coil", "holding"):
+            tags[new_name]["writable"] = True
         if enum is not None:
             tags[new_name]["enum"] = list(enum)
 
@@ -178,7 +196,7 @@ def _is_selector(widget, prop):
 
 def _widget_bool(widget, prop):
     """The widget's value for `prop` is a bool (a lamp, a toggle)."""
-    value = (getattr(widget, "properties", {}) or {}).get(prop)
+    value = _widget_value(widget, prop)
     return isinstance(value, bool)
 
 
@@ -266,9 +284,13 @@ def apply_map(project, mapping) -> int:
         for widget in page.walk():
             for prop, binding in widget.bindings.items():
                 tag = getattr(binding, "tag", "") or ""
-                if tag and tag != "*" and tag in rebind:
+                if tag and tag != "*" and tag in rebind and tag != rebind[tag]:
                     binding.tag = rebind[tag]
                     count += 1
+            for action in widget.actions.values():
+                for act in action.all():
+                    if act.kind in ("write", "pulse") and act.tag in rebind:
+                        act.tag = rebind[act.tag]
     return count
 
 
@@ -276,26 +298,35 @@ def write_hwd(bundle_dir, mapping, template="daemon/hwd.json"):
     """Write ``<bundle_dir>/hwd.json`` from the template, with the modbus
     section replaced by ``mapping``.
 
-    The template carries daemon/gpio/adc; the map supplies modbus. Returns the
+    Existing carrier settings are preserved. For new projects only daemon
+    settings come from the template; physical I/O must be configured explicitly.
+    The map supplies modbus. Returns the
     path written (``<bundle_dir>/hwd.json``).
     """
     dest = os.path.join(bundle_dir, "hwd.json")
-    if os.path.isfile(template):
-        shutil.copyfile(template, dest)
+    if os.path.isfile(dest):
+        with open(dest, encoding="utf-8") as fh:
+            data = json.load(fh)
+    elif os.path.isfile(template):
+        with open(template, encoding="utf-8") as fh:
+            defaults = json.load(fh)
+        data = {"daemon": defaults.get("daemon", {}), "gpio": {}, "adc": {}}
     else:
-        dest_data = {
+        data = {
             "daemon": {"poll_interval_ms": 100},
             "gpio": {},
             "adc": {},
         }
-        with open(dest, "w", encoding="utf-8") as fh:
-            json.dump(dest_data, fh, indent=2)
-    with open(dest, encoding="utf-8") as fh:
-        data = json.load(fh)
     data["modbus"] = mapping["modbus"]
-    with open(dest, "w", encoding="utf-8") as fh:
-        json.dump(data, fh, indent=2, ensure_ascii=False)
-        fh.write("\n")
+    fd, temporary = tempfile.mkstemp(prefix=".hwd-", suffix=".json", dir=bundle_dir)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=2, ensure_ascii=False)
+            fh.write("\n")
+        os.replace(temporary, dest)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
     return dest
 
 

@@ -12,6 +12,11 @@ registers, and CAN when a vcan interface exists.
 """
 import json
 import os
+import unittest
+
+if os.name == "nt":
+    raise unittest.SkipTest("native hardware daemon tests require Linux pseudo-terminals")
+
 import pty
 import shlex
 import signal
@@ -23,7 +28,6 @@ import tempfile
 import threading
 import time
 import tty
-import unittest
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 import hwd_cmd  # noqa: E402

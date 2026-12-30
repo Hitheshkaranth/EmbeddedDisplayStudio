@@ -57,7 +57,9 @@ def main():
 
     ui_tests_dir = os.path.join(repo_root, "ui", "tests")
     if os.path.isdir(ui_tests_dir):
-        suite.addTests(loader.discover(ui_tests_dir, pattern="test_*.py"))
+        # Discovery caches its first top-level directory. These are sibling
+        # test roots, so a fresh loader is needed for the second discovery.
+        suite.addTests(unittest.TestLoader().discover(ui_tests_dir, pattern="test_*.py"))
 
     # Collected up front, for the reason in the module docstring.
     all_tests = []

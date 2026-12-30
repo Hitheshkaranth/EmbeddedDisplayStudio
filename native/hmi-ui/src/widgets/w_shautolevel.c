@@ -13,6 +13,7 @@
 #include "draw_util.h"
 #include "icons.h"
 #include "registry.h"
+#include "text_util.h"
 
 typedef struct {
     double value, minimumValue, maximumValue, redZoneSpan;
@@ -102,7 +103,6 @@ static void layout(hmi_widget_t *w)
     double barX = W * 0.55 + (W * 0.45 - W * 0.22) / 2, barTop = H * 0.02, barH = H * 0.78;
     double bulge = st->curved ? W * 0.18 : 0;
     int fs = hmi_px_min(W * 0.14, 7);
-    int lh = lv_font_get_line_height(hmi_font(fs, 600));
     int width = (int)fmax(4, barX - bulge - W * 0.16);
     // ShIcon under the bar: size round(w*0.3), centred under the bar.
     int iconSize = (int)round(W * 0.3);
@@ -115,9 +115,12 @@ static void layout(hmi_widget_t *w)
     for (int i = 0; i < 3; ++i) {
         lv_obj_t *l = st->labels[i];
         const char *text = hmi_widget_str(w, keys[i], "");
+        int fitted = hmi_text_fit_px(text, fs, 600, width, 0.0);
+        int lh = lv_font_get_line_height(hmi_font(fitted, 600));
+        lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
         lv_label_set_text(l, text);
-        lv_obj_set_style_text_font(l, hmi_font(fs, 600), 0);
-        lv_obj_set_width(l, width);
+        lv_obj_set_style_text_font(l, hmi_font(fitted, 600), 0);
+        lv_obj_set_size(l, width, lh);
         lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_RIGHT, 0);
         lv_obj_set_pos(l, 0, hmi_px(barTop + barH * (1 - fr[i]) - lh / 2.0));
         if (text[0]) lv_obj_remove_flag(l, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(l, LV_OBJ_FLAG_HIDDEN);
@@ -169,7 +172,14 @@ static void set_prop(hmi_widget_t *w, const char *prop, const hmi_value_t *value
     else if (strcmp(prop, "topLabel") == 0 || strcmp(prop, "midLabel") == 0 || strcmp(prop, "bottomLabel") == 0) {
         int i = prop[0] == 't' ? 0 : prop[0] == 'm' ? 1 : 2;
         const char *s = hmi_value_as_str(value, "");
+        double W = fmax(1, w->width);
+        int width = (int)fmax(4, W * 0.665 - (st->curved ? W * 0.18 : 0) - W * 0.16);
+        int px = hmi_text_fit_px(s, hmi_px_min(W * 0.14, 7), 600, width, 0.0);
+        int lh = lv_font_get_line_height(hmi_font(px, 600));
+        lv_obj_set_style_text_font(st->labels[i], hmi_font(px, 600), 0);
+        lv_obj_set_size(st->labels[i], width, lh);
         lv_label_set_text(st->labels[i], s);
+        lv_obj_set_y(st->labels[i], hmi_px(w->height * (0.02 + 0.78 * i / 2.0) - lh / 2.0));
         if (s[0]) lv_obj_remove_flag(st->labels[i], LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(st->labels[i], LV_OBJ_FLAG_HIDDEN);
         return;
     } else return;

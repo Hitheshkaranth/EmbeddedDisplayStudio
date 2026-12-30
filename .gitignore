@@ -35,6 +35,7 @@ desktop.ini
 # The rule above says /tmp/ and never matched it, so bundle tarballs and
 # bezel grabs sat in the working tree waiting for a `git add -A`.
 /.tmp/
+/.tools/opencode/
 build/
 dist/
 dist-linux/

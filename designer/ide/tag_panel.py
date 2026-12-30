@@ -187,6 +187,7 @@ class TagPanel(QWidget):
         self.modbus_button.setToolTip("Map every bound value to a Modbus register and write hwd.json")
         self.modbus_button.clicked.connect(lambda: self.modbus_requested())
         self.modbus_test_button = QPushButton("Test against PLC")
+        self.modbus_test_button.setToolTip("Verify reads and writes through a local Modbus TCP PLC simulator; no physical PLC is contacted")
         self.modbus_test_button.setObjectName("tagPanelModbusTest")
         self.modbus_test_button.setEnabled(False)
         self.modbus_test_button.clicked.connect(lambda: self.modbus_test_requested())
@@ -538,19 +539,7 @@ class TagPanel(QWidget):
         if not self._bundle_dir:
             self.message.emit("Open a project to generate a Modbus map.")
             return
-        from designer.ide.modbus_map import ask_host
-        host, ok = ask_host(self)
-        if not ok:
-            return
-        from designer.ide.modbus_map import generate_from_project, write_hwd
-        try:
-            mapping = generate_from_project(self._index.project, host=host)
-        except Exception as exc:
-            self.message.emit(f"Modbus map failed: {exc}")
-            return
-        write_hwd(self._bundle_dir, mapping)
-        self.message.emit(f"Modbus map written for {host}.")
-        self.modbusTestRequested.emit()
+        self.modbusGenerateRequested.emit()
 
     def modbus_test_requested(self) -> None:
         """"Test against PLC": run ``daemon/plc_sim.py`` then the daemon with
@@ -559,16 +548,7 @@ class TagPanel(QWidget):
         process plumbing."""
         if not self._bundle_dir:
             return
-        try:
-            from designer.ide.modbus_map import test_command
-            command, ok = test_command(self._bundle_dir)
-        except Exception as exc:
-            self.message.emit(f"Modbus test failed: {exc}")
-            return
-        if not ok:
-            self.modbusTestRequested.emit()
-            return
-        self.modbusTestRequested.emit(command)
+        self.modbusTestRequested.emit()
 
     def _update_source_label(self) -> None:
         if self._source is None:

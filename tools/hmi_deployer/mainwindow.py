@@ -3237,6 +3237,15 @@ class MainWindow(QtRuntimeDeployMixin, QMainWindow):
         only starts once the previous one has exited 0, so a failure anywhere
         stops the deployment with the failing step named in the console.
         """
+        from designer.ide.project_handoff import deployment_issues
+        issues = deployment_issues(self.bundle_dir) if self.bundle_dir else ["Open a project first"]
+        workspace = getattr(self, "designer_workspace", None)
+        if workspace is not None and getattr(workspace, "_external_design_conflict", False):
+            issues.append("Resolve the coding agent's external design changes before deploying.")
+        if issues:
+            self.log("Deployment blocked: " + "; ".join(issues))
+            QMessageBox.warning(self, "Project not ready to deploy", "\n".join(issues))
+            return
         self.save_settings()
         self.log(f"Deploying {self.bundle_dir}...")
         # _progress_begin() bumps the generation, so everything below belongs

@@ -26,9 +26,12 @@ before writing EventNormalizer.
 """
 from __future__ import annotations
 
+import base64
 import collections
 import json
 import os
+import re
+import secrets
 import shutil
 import socket
 import subprocess
@@ -42,8 +45,8 @@ from typing import Iterator, Optional, Sequence
 
 # The line `opencode serve` prints once it listens, e.g.
 # "opencode server listening on http://127.0.0.1:4096".
-LISTENING_PREFIX = "opencode server listening on "
-INSTALL_HINT = "opencode is not installed: run  npm i -g opencode-ai  and reopen the Code section"
+LISTENING_PREFIX = "server listening on "
+INSTALL_HINT = "opencode is not installed: run  npm i -g opencode-ai@1  and reopen the Code section"
 
 _TAIL_LINES = 50
 _BODY_EXCERPT = 300
@@ -79,12 +82,18 @@ class ModelRef:
 
 
 def find_opencode() -> Optional[str]:
-    """The opencode executable: $OPENCODE_BIN when it names a file, else
+    """The opencode executable: $OPENCODE_BIN, workspace-local v1, else
     shutil.which('opencode') (which finds opencode.cmd on Windows), else
     %APPDATA%\\npm\\opencode.cmd on Windows; None when none exists."""
     configured = os.environ.get("OPENCODE_BIN")
     if configured and os.path.isfile(configured):
         return configured
+    # Keep the v1 HTTP integration independent of a global OpenCode v2 CLI.
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    local = os.path.join(root, ".tools", "opencode", "node_modules", ".bin",
+                         "opencode.cmd" if os.name == "nt" else "opencode")
+    if os.path.isfile(local):
+        return local
     found = shutil.which("opencode")
     if found:
         return found
@@ -118,6 +127,8 @@ class OpencodeServer:
         self._tail: collections.deque[str] = collections.deque(maxlen=_TAIL_LINES)
         self._lock = threading.Lock()
         self._heard = threading.Event()
+        self.password = ""
+        self.username = "opencode"
 
     def start(self, timeout: float = 30.0) -> str:
         """Starts the child and waits for the LISTENING_PREFIX line; returns
@@ -138,9 +149,14 @@ class OpencodeServer:
         self._tail.clear()
         self._heard.clear()
         self._listening = None
+        env = os.environ.copy()
+        self.password = env.get("OPENCODE_SERVER_PASSWORD") or secrets.token_urlsafe(32)
+        self.username = env.get("OPENCODE_SERVER_USERNAME") or "opencode"
+        env["OPENCODE_SERVER_PASSWORD"] = self.password
+        env["OPENCODE_SERVER_USERNAME"] = self.username
         try:
             self._proc = subprocess.Popen(
-                argv, cwd=self._cwd or None, stdin=subprocess.DEVNULL,
+                argv, cwd=self._cwd or None, stdin=subprocess.DEVNULL, env=env,
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 # opencode prints UTF-8 whatever the console code page is.
                 text=True, encoding="utf-8", errors="replace", bufsize=1,
@@ -204,7 +220,10 @@ class OpencodeServer:
 
     def _drain(self, proc: subprocess.Popen) -> None:
         for line in proc.stdout:
-            line = line.rstrip("\r\n")
+            line = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", line).rstrip("\r\n")
+            line = re.sub(r"(server password\s+)\S+", r"\1[redacted]", line)
+            if self.password:
+                line = line.replace(self.password, "[redacted]")
             with self._lock:
                 self._tail.append(line)
             if self._listening is None and LISTENING_PREFIX in line:
@@ -221,10 +240,17 @@ class OpencodeClient:
     request adds ?directory=<directory> (URL-encoded). Methods raise
     OpencodeError on connection errors, HTTP >= 400 and bad JSON."""
 
-    def __init__(self, base_url: str, directory: str, timeout: float = 15.0):
+    def __init__(self, base_url: str, directory: str, timeout: float = 15.0,
+                 password: Optional[str] = None, username: Optional[str] = None):
         self._base_url = base_url.rstrip("/")
         self._directory = directory
         self._timeout = timeout
+        password = os.environ.get("OPENCODE_SERVER_PASSWORD", "") if password is None else password
+        username = username or os.environ.get("OPENCODE_SERVER_USERNAME") or "opencode"
+        self._headers = {}
+        if password:
+            token = base64.b64encode(f"{username}:{password}".encode("utf-8")).decode("ascii")
+            self._headers["Authorization"] = f"Basic {token}"
 
     @property
     def base_url(self) -> str:
@@ -297,7 +323,7 @@ class OpencodeClient:
         # A read that times out leaves Python's socket file unusable, so the
         # stream is read blocking and `stop` is honoured by a watcher that
         # shuts the socket down, which ends the blocked read at once.
-        request = urllib.request.Request(self._url("/event"), headers={"Accept": "text/event-stream"})
+        request = urllib.request.Request(self._url("/event"), headers={**self._headers, "Accept": "text/event-stream"})
         try:
             response = urllib.request.urlopen(request, timeout=_STREAM_IDLE_TIMEOUT)
         except (urllib.error.URLError, OSError) as exc:
@@ -352,7 +378,7 @@ class OpencodeClient:
 
     def _call(self, method: str, path: str, body: Optional[dict] = None):
         data = json.dumps(body).encode("utf-8") if body is not None else None
-        request = urllib.request.Request(self._url(path), data=data, method=method)
+        request = urllib.request.Request(self._url(path), data=data, method=method, headers=self._headers)
         if data is not None:
             request.add_header("Content-Type", "application/json")
         try:

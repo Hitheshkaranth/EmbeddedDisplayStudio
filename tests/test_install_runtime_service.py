@@ -180,6 +180,24 @@ class InstallerPicksGuiService(unittest.TestCase):
 
     # -- tests -----------------------------------------------------------
 
+    def test_release_map_restarts_hardware_before_screen(self):
+        self.set_units(UI, QT, 'hmi-hwd.service')
+        bundle = self.bundle('edsui', 'mapped-screen')
+        (bundle / 'hwd.json').write_text('{"modbus":{"host":"192.0.2.1"}}')
+        result = self.run_installer('install', str(self.upload(bundle, 'mapped.tar.gz')))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.restarts(), ['hmi-hwd.service', UI])
+        self.assertTrue((Path(self.current()) / 'hwd.json').is_file())
+
+    def test_missing_hardware_service_rolls_back_mapped_release(self):
+        self.assertEqual(self.install('edsui', 'working-screen').returncode, 0)
+        previous = self.current()
+        bundle = self.bundle('edsui', 'mapped-screen')
+        (bundle / 'hwd.json').write_text('{}')
+        result = self.run_installer('install', str(self.upload(bundle, 'mapped.tar.gz')))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.current(), previous)
+
     def test_python_bundle_runs_under_hmi_gui(self):
         """The fix itself: a Qt app is started by the Qt loader's unit."""
         self.enable(UI)  # a Qt-free panel as provisioned
