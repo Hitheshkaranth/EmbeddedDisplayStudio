@@ -1,92 +1,15 @@
 {
   "schema": 1,
-  "name": "pump-station-overview",
+  "name": "ci-test_1smoke",
   "version": "1.0.0",
-  "entry": "project.edsui",
-  "runtime": "edsui",
+  "entry": "generated/Main.qml",
+  "runtime": "qml",
   "qt_binding": "pyside6",
   "screen": {
     "width": 1024,
     "height": 768
   },
-  "tags_required": [
-    "ai.discharge_p",
-    "ai.main_flow",
-    "ai.motor_current",
-    "ai.suction_p",
-    "ai.tank_level",
-    "di.motor_running",
-    "do.pump_start",
-    "do.pump_stop"
-  ],
+  "tags_required": [],
   "qt": ">=6.5",
-  "theme": "dark",
-  "preview": "generated/Main.qml",
-  "alarms": [
-    {
-      "tag": "ai.main_flow",
-      "label": "Flow",
-      "unit": "m\u00b3/h",
-      "warning": {
-        "op": ">",
-        "value": 450.0
-      },
-      "critical": {
-        "op": ">",
-        "value": 480.0
-      }
-    },
-    {
-      "tag": "ai.suction_p",
-      "label": "Suction",
-      "unit": "bar",
-      "warning": {
-        "op": "<",
-        "value": 2.0
-      },
-      "critical": {
-        "op": "<",
-        "value": 1.0
-      }
-    },
-    {
-      "tag": "ai.discharge_p",
-      "label": "Discharge",
-      "unit": "bar",
-      "warning": {
-        "op": ">",
-        "value": 12.0
-      },
-      "critical": {
-        "op": ">",
-        "value": 14.0
-      }
-    },
-    {
-      "tag": "ai.tank_level",
-      "label": "ai.tank_level",
-      "unit": "%",
-      "warning": {
-        "op": "<",
-        "value": 15.0
-      },
-      "critical": {
-        "op": "<",
-        "value": 10.0
-      }
-    },
-    {
-      "tag": "ai.motor_current",
-      "label": "Current",
-      "unit": "A",
-      "warning": {
-        "op": ">",
-        "value": 45.0
-      },
-      "critical": {
-        "op": ">",
-        "value": 55.0
-      }
-    }
-  ]
+  "theme": "dark"
 }
