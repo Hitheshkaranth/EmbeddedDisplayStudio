@@ -33,7 +33,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from designer.ide.project_files import _rgba, color
+from designer.ide.project_files import color
+from ui.python.qss import rgba
 
 THUMB_SIZE = QSize(56, 40)
 
@@ -175,9 +176,9 @@ class WidgetPicker(QWidget):
                 background: {bg}; color: {fg}; border: none; font-size: 12px; outline: 0;
             }}
             QListWidget#widgetPickerList::item {{ padding: 3px 4px; }}
-            QListWidget#widgetPickerList::item:hover {{ background: {_rgba(fg, 0.06)}; }}
+            QListWidget#widgetPickerList::item:hover {{ background: {rgba(fg, 0.06)}; }}
             QListWidget#widgetPickerList::item:selected {{
-                background: {_rgba(primary, 0.16)}; color: {fg};
+                background: {rgba(primary, 0.16)}; color: {fg};
             }}
         """)
         # The placeholder tiles are the Studio's colours; thumbnails are the panel's.

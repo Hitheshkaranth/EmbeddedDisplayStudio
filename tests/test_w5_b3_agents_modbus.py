@@ -35,7 +35,7 @@ class Connections(unittest.TestCase):
         self.settings = QSettings(os.path.join(self.dir.name, "s.ini"), QSettings.IniFormat)
 
     def test_the_store_round_trips_and_picks_defaults(self):
-        from tools.hmi_deployer.connections import Connection, ConnectionStore
+        from designer.ide.connections import Connection, ConnectionStore
         store = ConnectionStore(self.settings)
         self.assertEqual(store.list(), [])
         store.add(Connection(name="spark", kind="vllm", base_url="http://spark-ba51:8080",
@@ -53,7 +53,7 @@ class Connections(unittest.TestCase):
             again.add(Connection(name="spark", kind="vllm", base_url="http://x", model="m"))
 
     def test_an_opencode_entry_and_a_config_written_with_a_backup(self):
-        from tools.hmi_deployer.connections import Connection, opencode_provider_entry, write_opencode_config
+        from designer.ide.connections import Connection, opencode_provider_entry, write_opencode_config
         conn = Connection(name="spark", kind="vllm", base_url="http://spark-ba51:8080", api_key="k",
                           model="ornith-1.5-35b-a3b", thinking=False)
         key, entry = opencode_provider_entry(conn)

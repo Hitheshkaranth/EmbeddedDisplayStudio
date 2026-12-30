@@ -7,7 +7,7 @@ from PySide6.QtGui import QBrush, QColor, QDrag, QMovie, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QGraphicsItem, QGraphicsRectItem, QGraphicsScene, QGraphicsView
 
 from designer.canvas import widget_previews
-from tools.hmi_deployer.bezel import bezel_logo, paint_device_bezel, screen_bezel_geometry
+from ui.python.bezel import bezel_logo, paint_device_bezel, screen_bezel_geometry
 
 MIME_TYPE = "application/x-embedded-display-widget"
 

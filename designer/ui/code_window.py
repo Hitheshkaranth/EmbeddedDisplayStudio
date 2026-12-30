@@ -36,7 +36,7 @@ import json
 import re
 
 from PySide6.QtCore import QRect, QSettings, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPixmap
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QLabel, QMainWindow, QMessageBox, QSizePolicy,
     QSplitter, QToolBar, QVBoxLayout, QWidget,
@@ -48,6 +48,7 @@ from PySide6.QtWidgets import (
 from designer import code as design_code
 from designer.model import DesignerWidget
 from designer.ui import code_editor
+from ui.python.qss import icon_file, rgba
 
 try:
     from ui.python.shadcn import color, icon
@@ -92,11 +93,6 @@ PREVIEWS_OFF = "Live previews are off (Designer toolbar)"
 RENDERING = "Rendering..."
 NOTHING_SELECTED = "Nothing selected"
 UNAVAILABLE = "This section did not render"
-
-
-def _rgba(hex_color: str, alpha: float) -> str:
-    c = QColor(hex_color)
-    return f"rgba({c.red()},{c.green()},{c.blue()},{alpha:.2f})"
 
 
 class _PreviewPane(QWidget):
@@ -370,14 +366,13 @@ class CodeWindow(QMainWindow):
         bg, fg = palette.get("background", t("background")), palette.get("foreground", t("foreground"))
         card, border, muted_fg, primary = t("card"), t("border"), t("mutedForeground"), t("primary")
         surface = card if theme == "dark" else t("background")
-        raised = _rgba(fg, 0.035 if theme == "dark" else 0.025)
-        hover = _rgba(fg, 0.06)
+        raised = rgba(fg, 0.035 if theme == "dark" else 0.025)
+        hover = rgba(fg, 0.06)
         mono = '"Cascadia Mono", Consolas, Menlo, "DejaVu Sans Mono", monospace'
         for action, name in self._icon_names.items():
             action.setIcon(icon(name, 16, fg))
         # The same chevron the Designer's combos use (a QSS image has to be a file).
-        from designer.ui.designer_workspace import _icon_file
-        arrow = _icon_file("chevron-down", 12, muted_fg)
+        arrow = icon_file("chevron-down", 12, muted_fg)
         self.setStyleSheet(f"""
             QMainWindow#codeWindow {{ background: {bg}; }}
             QMainWindow#codeWindow QWidget {{ font-size: 12px; }}
@@ -398,10 +393,10 @@ class CodeWindow(QMainWindow):
                 border-radius: 6px; padding: 0 8px; min-height: 26px; max-height: 26px;
             }}
             QToolBar#codeToolbar QToolButton:hover {{ background: {hover}; }}
-            QToolBar#codeToolbar QToolButton:pressed {{ background: {_rgba(primary, 0.15)}; }}
+            QToolBar#codeToolbar QToolButton:pressed {{ background: {rgba(primary, 0.15)}; }}
             QToolBar#codeToolbar QToolButton:checked {{
-                background: {_rgba(primary, 0.14)}; border-color: {_rgba(primary, 0.35)}; }}
-            QToolBar#codeToolbar QToolButton:disabled {{ color: {_rgba(fg, 0.35)}; }}
+                background: {rgba(primary, 0.14)}; border-color: {rgba(primary, 0.35)}; }}
+            QToolBar#codeToolbar QToolButton:disabled {{ color: {rgba(fg, 0.35)}; }}
             QLabel#barCaption {{
                 background: transparent; color: {muted_fg}; font-size: 10px; font-weight: 600;
                 letter-spacing: 1px;
@@ -411,7 +406,7 @@ class CodeWindow(QMainWindow):
                 background: {raised}; color: {fg}; border: 1px solid {border}; border-radius: 5px;
                 padding: 0 24px 0 8px; height: 24px; min-height: 22px; max-height: 24px; font-size: 12px;
             }}
-            QComboBox#barField:hover {{ border-color: {_rgba(primary, 0.55)}; }}
+            QComboBox#barField:hover {{ border-color: {rgba(primary, 0.55)}; }}
             QComboBox#barField::drop-down {{
                 subcontrol-origin: padding; subcontrol-position: center right;
                 width: 22px; border: none; background: transparent;
@@ -419,7 +414,7 @@ class CodeWindow(QMainWindow):
             QComboBox#barField::down-arrow {{ image: url("{arrow}"); width: 10px; height: 10px; }}
             QComboBox#barField QAbstractItemView {{
                 background: {surface}; color: {fg}; border: 1px solid {border};
-                selection-background-color: {_rgba(primary, 0.18)}; selection-color: {fg};
+                selection-background-color: {rgba(primary, 0.18)}; selection-color: {fg};
             }}
             QStatusBar {{ background: {surface}; color: {muted_fg}; border-top: 1px solid {border}; }}
             QStatusBar::item {{ border: none; }}

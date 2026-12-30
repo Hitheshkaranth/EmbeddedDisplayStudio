@@ -29,7 +29,7 @@ keeps hmi-ui for them: hmi-install switches back when one is deployed.
 The application's own third-party packages go the same way: wheels are fetched
 here and installed on the panel with `pip --no-index` (start_offline_dep_install).
 
-Inputs: the loaded bundle's manifest, the connection fields of MainWindow.
+Inputs: the loaded bundle's manifest, the connection DeployFlow was given.
 Outputs: files on the panel; console lines; the deploy continues or fails.
 """
 
@@ -399,17 +399,16 @@ def _job_app_wheels(distributions: List[str], binding: str):
 
 class QtRuntimeDeployMixin:
     """
-    The Qt-runtime stage of MainWindow's deploy chain, and its offline
-    package install. Written against MainWindow's own helpers (run_ssh_worker,
-    run_upload_worker, the _progress_* family, log) so the stage looks and
-    fails like every other step of a deploy.
+    The Qt-runtime stage of DeployFlow, and its offline package install. Uses
+    the flow's own transport, progress and attempt number, so the stage looks
+    and fails like every other step of a deploy.
     """
 
     # ------------------------------------------------------------ entry
 
     def _start_qt_runtime_stage(self) -> bool:
         """Begin the stage if this bundle is a Qt app; False if it is not."""
-        binding = needs_qt_runtime(self.current_manifest)
+        binding = needs_qt_runtime(self.manifest)
         if binding is None:
             return False
         self._qt_binding_needed = binding
@@ -417,21 +416,14 @@ class QtRuntimeDeployMixin:
         self._check_qt_runtime()
         return True
 
-    def _qt_connection(self):
-        """(host, user, port, key) from the connection fields."""
-        return (
-            self.inp_host.text().strip(), self.inp_user.text().strip(),
-            self.ssh_port(), self.inp_key.text().strip(),
-        )
-
     def _check_qt_runtime(self) -> None:
         """Ask the panel what the Qt bundle needs and it lacks."""
         binding = self._qt_binding_needed
         label = "PySide2 (Qt 5)" if binding == "pyside2" else "PySide6 (Qt 6)"
-        self._progress_busy(f"Checking the panel for {label}...")
+        self.progress.busy(f"Checking the panel for {label}...")
         self._qt_have = {}
-        host, user, port, key = self._qt_connection()
-        self.run_ssh_worker(
+        host, user, port, key = self.connection
+        self.transport.run(
             build_ssh_cmd(host, user, port, key, build_runtime_check_command(binding)),
             "Qt runtime check", self._on_qt_runtime_checked,
             timeout_s=CHECK_TIMEOUT_S, line_hook=self._note_qt_runtime_line,
@@ -448,7 +440,7 @@ class QtRuntimeDeployMixin:
     def _on_qt_runtime_checked(self, code: int) -> None:
         """Work out what to install, ask once, then install it in order."""
         if code != 0 or not self._qt_have:
-            self._qt_fail(self._transport_failure("the Qt runtime check", code))
+            self._qt_fail(self.transport.describe_failure("the Qt runtime check", code))
             return
 
         if not self._qt_have.get("weston", False):
@@ -488,7 +480,7 @@ class QtRuntimeDeployMixin:
             )
         self.log("Qt runtime: this panel needs " + "; ".join(what) + ".")
 
-        box = QMessageBox(self)
+        box = QMessageBox(self._dialog_parent)
         box.setIcon(QMessageBox.Question)
         box.setWindowTitle("Qt runtime needed on the panel")
         box.setText(
@@ -504,8 +496,8 @@ class QtRuntimeDeployMixin:
         box.exec()
         if box.clickedButton() is not go:
             self.log("Deployment cancelled.")
-            self._progress_cancel("Cancelled -- the panel has no Qt runtime.")
-            self.btn_deploy.setEnabled(self.bundle_dir is not None)
+            self.progress.cancel("Cancelled -- the panel has no Qt runtime.")
+            self._end(self.stopped)
             return
 
         self._qt_steps = steps
@@ -540,25 +532,25 @@ class QtRuntimeDeployMixin:
 
     def _qt_prepare(self, job, what: str, install_command: Callable[[str], str]) -> None:
         """Run a host-side job, then upload its archive and install it."""
-        generation = self._deploy_generation
-        self._progress_busy(f"Preparing {what}...")
+        generation = self._generation
+        self.progress.busy(f"Preparing {what}...")
         worker = PrepWorker(job, parent=self)
         self._qt_prep_worker = worker   # keep the thread referenced until it ends
 
         def on_done(path: str) -> None:
             worker.wait(2000)
-            if generation != self._deploy_generation:
+            if generation != self._generation:
                 return
             self._qt_upload_and_install(path, what, install_command)
 
         def on_failed(message: str) -> None:
             worker.wait(2000)
-            if generation != self._deploy_generation:
+            if generation != self._generation:
                 return
             self._qt_fail(f"Could not prepare {what}: {message}")
 
         worker.progress.connect(self.log)
-        worker.progress.connect(lambda line: self._progress_busy(line[:90]))
+        worker.progress.connect(lambda line: self.progress.busy(line[:90]))
         worker.done.connect(on_done)
         worker.failed.connect(on_failed)
         worker.start()
@@ -566,26 +558,26 @@ class QtRuntimeDeployMixin:
     def _qt_upload_and_install(self, path: str, what: str,
                                install_command: Callable[[str], str]) -> None:
         """Upload one prepared archive, then run its install command."""
-        host, user, port, key = self._qt_connection()
-        generation = self._deploy_generation
+        host, user, port, key = self.connection
+        generation = self._generation
         size = os.path.getsize(path)
         remote = f"{REMOTE_STAGE}/{os.path.basename(path)}"
 
         def on_upload(code: int) -> None:
-            if generation != self._deploy_generation:
+            if generation != self._generation:
                 return
             if code != 0:
-                self._qt_fail(self._transport_failure(f"the {what} upload", code))
+                self._qt_fail(self.transport.describe_failure(f"the {what} upload", code))
                 return
-            self._progress_busy(f"Installing {what} on the panel...")
-            self.run_ssh_worker(
+            self.progress.busy(f"Installing {what} on the panel...")
+            self.transport.run(
                 build_ssh_cmd(host, user, port, key, install_command(remote)),
                 f"Install {what}", on_install,
                 timeout_s=RUNTIME_INSTALL_TIMEOUT_S, heartbeat_s=10,
             )
 
         def on_install(code: int) -> None:
-            if generation != self._deploy_generation:
+            if generation != self._generation:
                 return
             if code != 0:
                 self._qt_fail(f"Installing {what} on the panel failed (exit {code}); see the console.")
@@ -594,15 +586,15 @@ class QtRuntimeDeployMixin:
             self._qt_next_step()
 
         self.log(f"Uploading {what}: {size / (1024 * 1024):.1f} MB...")
-        self.run_upload_worker(
+        self._upload(
             build_upload_cmd(host, user, port, key, remote),
             path, size, f"Upload {what}", on_upload, timeout_s=upload_timeout_s(size),
         )
 
     def _qt_fail(self, reason: str) -> None:
         """End the deploy at this stage."""
-        self._progress_fail(reason)
-        self.btn_deploy.setEnabled(self.bundle_dir is not None)
+        self.progress.fail(reason)
+        self._end(self.stopped)
 
     # ------------------------------------------------------------ app packages
 
@@ -612,32 +604,32 @@ class QtRuntimeDeployMixin:
         Args:
             distributions: requirement names the panel could not import.
 
-        Reports through MainWindow's existing _note_pip_line and
+        Reports through DeployFlow's _note_pip_line and
         _on_deps_installed, so the verify-by-importing step that follows is
         unchanged.
         """
-        binding = needs_qt_runtime(self.current_manifest) or self._qt_binding()
-        generation = self._deploy_generation
-        self._progress_busy(f"Fetching {len(distributions)} package(s) for the panel...")
+        binding = needs_qt_runtime(self.manifest) or self._qt_binding()
+        generation = self._generation
+        self.progress.busy(f"Fetching {len(distributions)} package(s) for the panel...")
         worker = PrepWorker(_job_app_wheels(distributions, binding), parent=self)
         self._qt_prep_worker = worker
 
         def on_done(path: str) -> None:
             worker.wait(2000)
-            if generation != self._deploy_generation:
+            if generation != self._generation:
                 return
-            host, user, port, key = self._qt_connection()
+            host, user, port, key = self.connection
             size = os.path.getsize(path)
             remote = f"{REMOTE_STAGE}/{os.path.basename(path)}"
 
             def on_upload(code: int) -> None:
-                if generation != self._deploy_generation:
+                if generation != self._generation:
                     return
                 if code != 0:
-                    self._qt_fail(self._transport_failure("the package upload", code))
+                    self._qt_fail(self.transport.describe_failure("the package upload", code))
                     return
-                self._progress_busy(f"Installing {self._pip_total} package(s) on the panel...")
-                self.run_ssh_worker(
+                self.progress.busy(f"Installing {self._pip_total} package(s) on the panel...")
+                self.transport.run(
                     build_ssh_cmd(host, user, port, key,
                                   build_wheel_install_command(remote, distributions, binding)),
                     "Install packages", self._on_deps_installed,
@@ -645,14 +637,14 @@ class QtRuntimeDeployMixin:
                     line_hook=self._note_pip_line,
                 )
 
-            self.run_upload_worker(
+            self._upload(
                 build_upload_cmd(host, user, port, key, remote),
                 path, size, "Upload packages", on_upload, timeout_s=upload_timeout_s(size),
             )
 
         def on_failed(message: str) -> None:
             worker.wait(2000)
-            if generation != self._deploy_generation:
+            if generation != self._generation:
                 return
             self._qt_fail(f"Could not fetch the packages on this PC: {message}")
 

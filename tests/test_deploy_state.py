@@ -5,11 +5,11 @@ import shutil
 import tempfile
 import unittest
 
-from tools.hmi_deployer.mainwindow import MainWindow
+from tools.hmi_deployer.deploy_flow import DeployFlow
 
 
-class Window:
-    """The state _discard_packaging_dir touches, without building a window."""
+class Flow:
+    """The state discard_packaging_dir touches, without building a flow."""
 
     def __init__(self, packaging_dir=None):
         self._packaging_dir = packaging_dir
@@ -39,50 +39,50 @@ class TestDiscardPackagingDir(unittest.TestCase):
         """
         first = self.make("first")
         second = self.make("second")
-        window = Window(packaging_dir=second)
+        flow = Flow(packaging_dir=second)
 
-        MainWindow._discard_packaging_dir(window, first)
+        DeployFlow.discard_packaging_dir(flow, first)
 
         self.assertFalse(os.path.exists(first), "the late step must clean up its own")
         self.assertTrue(os.path.exists(second), "the running deploy keeps its files")
-        self.assertEqual(window._packaging_dir, second)
+        self.assertEqual(flow._packaging_dir, second)
 
     def test_removing_the_recorded_directory_clears_the_record(self):
         """Nothing should point at a directory that is gone."""
         current = self.make("current")
-        window = Window(packaging_dir=current)
+        flow = Flow(packaging_dir=current)
 
-        MainWindow._discard_packaging_dir(window, current)
+        DeployFlow.discard_packaging_dir(flow, current)
 
         self.assertFalse(os.path.exists(current))
-        self.assertIsNone(window._packaging_dir)
+        self.assertIsNone(flow._packaging_dir)
 
     def test_no_argument_removes_the_recorded_directory(self):
-        """Callers that own the window's state keep the old behaviour."""
+        """Callers that own the flow's state keep the old behaviour."""
         current = self.make("current")
-        window = Window(packaging_dir=current)
+        flow = Flow(packaging_dir=current)
 
-        MainWindow._discard_packaging_dir(window)
+        DeployFlow.discard_packaging_dir(flow)
 
         self.assertFalse(os.path.exists(current))
-        self.assertIsNone(window._packaging_dir)
+        self.assertIsNone(flow._packaging_dir)
 
     def test_nothing_recorded_is_not_an_error(self):
         """A deploy that failed before packaging has nothing to remove."""
-        window = Window(packaging_dir=None)
+        flow = Flow(packaging_dir=None)
 
-        MainWindow._discard_packaging_dir(window)
+        DeployFlow.discard_packaging_dir(flow)
 
-        self.assertIsNone(window._packaging_dir)
+        self.assertIsNone(flow._packaging_dir)
 
     def test_a_missing_directory_is_not_an_error(self):
         """Tidying up must never be the thing that fails a deployment."""
         gone = os.path.join(self.root, "never-existed")
-        window = Window(packaging_dir=gone)
+        flow = Flow(packaging_dir=gone)
 
-        MainWindow._discard_packaging_dir(window, gone)
+        DeployFlow.discard_packaging_dir(flow, gone)
 
-        self.assertIsNone(window._packaging_dir)
+        self.assertIsNone(flow._packaging_dir)
 
 
 if __name__ == "__main__":

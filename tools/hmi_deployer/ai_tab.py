@@ -30,7 +30,6 @@ import functools
 import logging
 import os
 import re
-import tempfile
 import time
 
 from PySide6.QtCore import Qt, Signal, QTimer, QThread, QSettings, QSize, QEvent, QRectF, QPointF, QRect, QPoint
@@ -52,6 +51,7 @@ from tools.hmi_deployer.ai_generator import (
     PLAN_SCHEMA, REFERENCE_PLAN_SCHEMA, brief_resolution, build_plan_prompt, build_system_prompt, diff_projects,
     drop_dangling_navigation, merge_project_section, plan_shortfall, summarize_widgets,
 )
+from ui.python.qss import icon_file, rgba
 
 try:
     from ui.python.shadcn import color as _token, icon as _icon
@@ -76,26 +76,6 @@ _MANAGE_KEY = "__manage__"
 
 # The provider a first run starts on: Ornith on the lab vLLM server.
 DEFAULT_PROVIDER = "ornith"
-
-
-def _rgba(hex_color: str, alpha: float) -> str:
-    """``#rrggbb`` token + alpha -> ``rgba(r,g,b,a)`` for QSS tints."""
-    c = QColor(hex_color)
-    return f"rgba({c.red()},{c.green()},{c.blue()},{alpha:.2f})"
-
-
-def _icon_file(name: str, size: int, color: str) -> str:
-    """Render a Tabler icon to a PNG on disk and return a QSS-safe path.
-
-    ``QComboBox::down-arrow`` and friends only take ``image: url(...)``, so
-    the arrow has to exist as a file; one per (name, size, colour) is cached
-    in the temp dir.  Forward slashes: QSS chokes on Windows backslashes.
-    """
-    key = color.lstrip("#").replace("(", "").replace(")", "").replace(",", "_").replace(".", "")
-    path = os.path.join(tempfile.gettempdir(), f"eds-ai-{name}-{size}-{key}.png")
-    if not os.path.exists(path):
-        _icon(name, size, color).pixmap(size, size).save(path, "PNG")
-    return path.replace("\\", "/")
 
 
 # ---------------------------------------------------------------------------
@@ -2066,7 +2046,7 @@ class AIDesignTab(QWidget):
         primary, primary_fg = t("primary"), t("primaryForeground")
         success, warning, destructive, info = t("success"), t("warning"), t("destructive"), t("info")
         accent = t("accent")
-        tint = lambda c, a: _rgba(c, a)
+        tint = lambda c, a: rgba(c, a)
         dark = theme == "dark"
         # Surfaces: the console sits one step above the page so the chat reads
         # as a panel; cards inside it step up again.
@@ -2074,7 +2054,7 @@ class AIDesignTab(QWidget):
         raised = tint(fg, 0.035) if dark else tint(fg, 0.025)
         hover = tint(fg, 0.06)
         mono = '"Cascadia Mono", Consolas, Menlo, "DejaVu Sans Mono", monospace'
-        arrow = _icon_file("chevron-down", 12, muted_fg)
+        arrow = icon_file("chevron-down", 12, muted_fg)
         if hasattr(self, "attach_btn"):
             self.attach_btn.setIcon(_icon("paperclip", 16, muted_fg))
         primary_grad = (f"qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 {tint(primary, 1.0)}, "
@@ -2224,7 +2204,7 @@ class AIDesignTab(QWidget):
                                               border: 1px solid {border}; background: {surface}; }}
             QCheckBox#autoApply::indicator:hover {{ border-color: {tint(primary, 0.6)}; }}
             QCheckBox#autoApply::indicator:checked {{ background: {primary}; border-color: {primary};
-                                                      image: url("{_icon_file("check", 11, primary_fg)}"); }}
+                                                      image: url("{icon_file("check", 11, primary_fg)}"); }}
 
             /* -- canvas preview --------------------------------------------- */
             QFrame#previewPane {{ background: {bg}; }}
@@ -2303,13 +2283,13 @@ class AIDesignTab(QWidget):
     def _connections_store(self):
         """The ConnectionStore AI Design shares with the Code agent."""
         if getattr(self, "_connections", None) is None:
-            from tools.hmi_deployer.connections import ConnectionStore
+            from designer.ide.connections import ConnectionStore
             self._connections = ConnectionStore()
         return self._connections
 
     def open_connections(self):
         """Manage connections…: edit the saved list, then offer it here."""
-        from tools.hmi_deployer.connections import ConnectionsDialog
+        from designer.ide.connections import ConnectionsDialog
         current = self._current_provider_key()
         dialog = ConnectionsDialog(self._connections_store(), self)
         dialog.exec()

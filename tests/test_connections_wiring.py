@@ -27,7 +27,7 @@ class _Base(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
-        from tools.hmi_deployer.connections import Connection, ConnectionStore
+        from designer.ide.connections import Connection, ConnectionStore
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
         self.store = ConnectionStore(QSettings(os.path.join(self.dir.name, "s.ini"), QSettings.IniFormat))
@@ -86,6 +86,15 @@ class CodeAgentPicker(_Base):
             panel._open_connections()
         labels = [panel.model_combo.itemText(i) for i in range(panel.model_combo.count())]
         self.assertIn("studio-spark/qwen3.8", labels)
+
+    def test_saving_an_existing_connection_replaces_it(self):
+        from designer.ide.connections import Connection
+        before = self.store.list()
+        old = before[0]
+        self.store.update(Connection(old.name, old.kind, "http://moved:1", api_key="new"))
+        self.assertEqual(len(self.store.list()), len(before))
+        self.assertEqual(self.store.get(old.name).base_url, "http://moved:1")
+        self.assertEqual(self.store.get(old.name).api_key, "new")
 
 
 if __name__ == "__main__":

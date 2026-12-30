@@ -85,7 +85,7 @@ class ShellTests(unittest.TestCase):
         window = self.window
         drawer = window.simulate_drawer
         self.assertEqual([drawer.tabText(i) for i in range(drawer.count())], ["Commands", "Panel log"])
-        self.assertTrue(drawer.isAncestorOf(window.logs_view))
+        self.assertTrue(drawer.isAncestorOf(window.panel_log.view))
         self.assertTrue(drawer.isAncestorOf(window.taglab_panel._cmd_log))
 
 
@@ -107,25 +107,38 @@ class DeployViewTests(ShellTests.__base__):
         self.app.processEvents()
 
     def steps(self):
-        return [self.window.deploy_steps.state(i) for i in range(4)]
+        return [self.window.deploy_progress.steps.state(i) for i in range(4)]
 
     def test_the_steps_follow_the_progress_calls(self):
-        import tools.hmi_deployer.mainwindow as module
-        window = self.window
-        window._progress_begin()
+        import tools.hmi_deployer.deploy_progress as module
+        progress = self.window.deploy_progress
+        progress.begin()
         self.assertEqual(self.steps(), ["running", "waiting", "waiting", "waiting"])
-        window._progress_busy("Packaging bundle...")
+        progress.busy("Packaging bundle...")
         self.assertEqual(self.steps(), ["done", "running", "waiting", "waiting"])
-        window._progress_set(module.PROGRESS_UPLOAD_START + 10, "Uploading bundle...")
+        progress.advance(module.PROGRESS_UPLOAD_START + 10, "Uploading bundle...")
         self.assertEqual(self.steps(), ["done", "done", "running", "waiting"])
-        window._progress_fail("Could not reach the panel over SSH")
+        progress.fail("Could not reach the panel over SSH")
         self.assertEqual(self.steps(), ["done", "done", "failed", "waiting"])
-        window._progress_begin()
-        window._progress_set(module.PROGRESS_INSTALL_START, "Installing...")
-        window._progress_succeed()
+        progress.begin()
+        progress.advance(module.PROGRESS_INSTALL_START, "Installing...")
+        progress.succeed()
         self.assertEqual(self.steps(), ["done"] * 4)
-        window._progress_cancel("Cancelled")
+        progress.cancel("Cancelled")
         self.assertEqual(self.steps(), ["waiting"] * 4)
+
+    def test_deploy_stays_off_until_the_deploy_has_ended(self):
+        window = self.window
+        window.bundle_dir = "C:/app"
+        window.load_bundle = lambda path: window._allow_deploy()
+        window.deploy.active = True
+        window.transport.commandFinished.emit("Dependencies", 0)
+        self.assertFalse(window.btn_deploy.isEnabled(), "a command ended, not the deploy")
+        window._deploy_designed_bundle("C:/app")
+        self.assertFalse(window.btn_deploy.isEnabled())
+        self.assertIn("already running", window.console.toPlainText())
+        window.deploy._end(window.deploy.stopped)
+        self.assertTrue(window.btn_deploy.isEnabled())
 
     def test_readiness_is_a_checklist(self):
         window = self.window

@@ -120,12 +120,12 @@ class StudioAppliesTheKeyTests(unittest.TestCase):
         self.assertTrue(window.btn_export_key.isEnabled())
 
     def test_the_studio_recognises_a_host_key_mismatch(self):
-        from tools.hmi_deployer.mainwindow import MainWindow
-        window = MainWindow()
-        self.addCleanup(lambda: (window.close(), window.deleteLater(), self.app.processEvents()))
-        window._host_key_mismatch = False
-        window._record_transport_line("Host key verification failed.")
-        self.assertTrue(window._host_key_mismatch)
+        from tools.hmi_deployer.panel_transport import PanelTransport
+        transport = PanelTransport()
+        transport.record_line("Permission denied (publickey).")
+        self.assertFalse(transport.host_key_mismatch)
+        transport.record_line("Host key verification failed.")
+        self.assertTrue(transport.host_key_mismatch)
 
 
 if __name__ == "__main__":

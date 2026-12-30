@@ -9,7 +9,7 @@ BEZEL_MARGIN_PCT = 0.095
 
 
 def bezel_logo() -> QPixmap:
-    return QPixmap(os.path.join(os.path.dirname(__file__), "resources", "flyvi_logo_full.png"))
+    return QPixmap(os.path.join(os.path.dirname(__file__), "..", "icons", "flyvi_logo_full.png"))
 
 
 def screen_bezel_geometry(width: float, height: float):

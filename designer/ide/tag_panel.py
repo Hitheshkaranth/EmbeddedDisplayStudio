@@ -70,7 +70,8 @@ from PySide6.QtWidgets import (
 )
 
 from designer.ide.design_index import DesignIndex
-from designer.ide.project_files import _rgba, color
+from designer.ide.project_files import color
+from ui.python.qss import rgba
 
 COLUMNS = ("Tag", "Access", "Used by", "Value", "Status")
 TAG_COL, ACCESS_COL, USED_COL, VALUE_COL, STATUS_COL = range(5)
@@ -437,7 +438,7 @@ class TagPanel(QWidget):
             }}
             QTableWidget#tagPanelTable::item {{ padding: 2px 4px; }}
             QTableWidget#tagPanelTable::item:selected {{
-                background: {_rgba(primary, 0.16)}; color: {fg};
+                background: {rgba(primary, 0.16)}; color: {fg};
             }}
             QHeaderView::section {{
                 background: {bg}; color: {fg}; border: none; padding: 4px 6px; font-size: 12px;
@@ -588,4 +589,4 @@ __all__ = ["TagPanel", "format_value", "status_for", "COLUMNS", "REFRESH_MS"]
 # Imported for the implementation; keeps the skeleton's import list stable.
 
 _ = (Qt, QTimer, QApplication, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMenu, QPushButton,
-      QTableWidget, QTableWidgetItem, QVBoxLayout, _rgba, color)
+      QTableWidget, QTableWidgetItem, QVBoxLayout, rgba, color)

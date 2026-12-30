@@ -20,7 +20,7 @@ from PySide6.QtQml import QQmlComponent, QQmlContext
 from schema.manifest import THEMES, preview_entry, theme_of
 from .native_preview import NativePreview
 from .panel_mirror import PanelMirror
-from .bezel import BEZEL_MARGIN_PCT, bezel_logo, paint_device_bezel
+from ui.python.bezel import BEZEL_MARGIN_PCT, bezel_logo, paint_device_bezel
 
 # Add repo's gui/ to sys.path to import tagengine
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))

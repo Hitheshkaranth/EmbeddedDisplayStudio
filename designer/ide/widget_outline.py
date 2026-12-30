@@ -79,7 +79,8 @@ from PySide6.QtWidgets import (
 )
 
 from designer.ide.design_index import DesignIndex
-from designer.ide.project_files import _rgba, color
+from designer.ide.project_files import color
+from ui.python.qss import rgba
 
 COLUMNS = ("Widget", "Tags", "Issues")
 PAGE_ROLE = Qt.UserRole + 2
@@ -314,18 +315,18 @@ class WidgetOutline(QWidget):
                 border-radius: 4px; padding: 2px 8px; font-size: 11px;
             }}
             QToolButton#widgetOutlineMode:checked {{
-                background: {_rgba(primary, 0.16)}; color: {fg}; border-color: {primary};
+                background: {rgba(primary, 0.16)}; color: {fg}; border-color: {primary};
             }}
             QPushButton#widgetOutlineTagChip {{
-                background: {_rgba(primary, 0.16)}; color: {fg}; border: none;
+                background: {rgba(primary, 0.16)}; color: {fg}; border: none;
                 border-radius: 9px; padding: 2px 10px; font-size: 11px;
             }}
             QTreeWidget#widgetOutlineTree {{
                 background: {bg}; color: {fg}; border: none; font-size: 12px; outline: 0;
             }}
-            QTreeWidget#widgetOutlineTree::item:hover {{ background: {_rgba(fg, 0.06)}; }}
+            QTreeWidget#widgetOutlineTree::item:hover {{ background: {rgba(fg, 0.06)}; }}
             QTreeWidget#widgetOutlineTree::item:selected {{
-                background: {_rgba(primary, 0.16)}; color: {fg};
+                background: {rgba(primary, 0.16)}; color: {fg};
             }}
         """)
         brush = QBrush(QColor(self._issue_color()))
@@ -442,4 +443,4 @@ __all__ = ["WidgetOutline", "summary_text", "widget_tags_text", "widget_tooltip"
 
 # Imported for the implementation; keeps the skeleton's import list stable.
 _ = (QAbstractItemView, QButtonGroup, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPushButton, QToolButton,
-     QTreeWidget, QTreeWidgetItem, QVBoxLayout, _rgba, color)
+     QTreeWidget, QTreeWidgetItem, QVBoxLayout, rgba, color)

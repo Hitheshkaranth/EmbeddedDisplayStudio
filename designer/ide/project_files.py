@@ -14,12 +14,14 @@ from PySide6.QtCore import (
     QEvent, QFileSystemWatcher, QObject, QSortFilterProxyModel, Qt, QTimer, QUrl, Signal,
 )
 from PySide6.QtGui import (
-    QColor, QDesktopServices, QGuiApplication, QStandardItem, QStandardItemModel,
+    QDesktopServices, QGuiApplication, QStandardItem, QStandardItemModel,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox, QStyle, QTreeView,
     QVBoxLayout, QWidget,
 )
+
+from ui.python.qss import rgba
 
 try:
     from ui.python.shadcn import color
@@ -231,11 +233,6 @@ def _scan(directory: str) -> list[tuple[str, str, bool]]:
         return []
     entries.sort(key=lambda e: (not e[2], e[0].lower(), e[0]))
     return entries
-
-
-def _rgba(hex_color: str, alpha: float) -> str:
-    c = QColor(hex_color)
-    return f"rgba({c.red()},{c.green()},{c.blue()},{alpha:.2f})"
 
 
 # How often watched paths are stat'ed on Windows (see _PollingWatcher).
@@ -616,9 +613,9 @@ class ProjectTree(QWidget):
                 background: {bg}; color: {fg}; border: none; font-size: 12px; outline: 0;
             }}
             QTreeView#projectTreeView::item {{ padding: 2px 0; }}
-            QTreeView#projectTreeView::item:hover {{ background: {_rgba(fg, 0.06)}; }}
+            QTreeView#projectTreeView::item:hover {{ background: {rgba(fg, 0.06)}; }}
             QTreeView#projectTreeView::item:selected {{
-                background: {_rgba(primary, 0.16)}; color: {fg};
+                background: {rgba(primary, 0.16)}; color: {fg};
             }}
             QLabel#projectTreeEmpty {{ background: {bg}; color: {muted}; font-size: 12px; }}
         """)

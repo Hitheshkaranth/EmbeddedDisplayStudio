@@ -6,7 +6,6 @@ import json
 import os
 import re
 import shutil
-import tempfile
 
 import shiboken6
 from PySide6.QtCore import SIGNAL, QEvent, QSize, QStandardPaths, Qt, QTimer, Signal
@@ -34,6 +33,7 @@ from designer.palette.widget_palette import WidgetPalette
 from designer.palette.widget_registry import clamp_property, property_minimum
 from designer.palette.widget_registry import default_registry
 from schema.manifest import NAME_RE, deployable_name, theme_of
+from ui.python.qss import icon_file, rgba
 
 UNDO_LIMIT = 200
 
@@ -83,27 +83,6 @@ class DoubleSpinBox(_WheelGuard, QDoubleSpinBox):
 
 class ComboBox(_WheelGuard, QComboBox):
     """A QComboBox whose selection cannot be changed by scrolling past it."""
-
-
-def _rgba(hex_color: str, alpha: float) -> str:
-    """``#rrggbb`` token + alpha -> ``rgba(r,g,b,a)`` for QSS tints."""
-    c = QColor(hex_color)
-    return f"rgba({c.red()},{c.green()},{c.blue()},{alpha:.2f})"
-
-
-def _icon_file(name: str, size: int, color_hex: str) -> str:
-    """Render a Tabler icon to a PNG on disk and return a QSS-safe path.
-
-    ``QComboBox::down-arrow`` and tree branch indicators only take
-    ``image: url(...)``, so the glyph has to exist as a file; one per
-    (name, size, colour) is cached in the temp dir. Forward slashes: QSS
-    chokes on Windows backslashes.
-    """
-    key = color_hex.lstrip("#").replace("(", "").replace(")", "").replace(",", "_").replace(".", "")
-    path = os.path.join(tempfile.gettempdir(), f"eds-designer-{name}-{size}-{key}.png")
-    if not os.path.exists(path):
-        icon(name, size, color_hex).pixmap(size, size).save(path, "PNG")
-    return path.replace("\\", "/")
 
 
 def _trim_transparent_margins(source: str, destination: str) -> bool:
@@ -1099,7 +1078,7 @@ class DesignerWorkspace(QWidget):
         bg, card, border = t("background"), t("card"), t("border")
         fg, muted_fg = t("foreground"), t("mutedForeground")
         primary, primary_fg, info = t("primary"), t("primaryForeground"), t("info")
-        tint = _rgba
+        tint = rgba
         dark = theme == "dark"
         # Surfaces: panels sit one step above the page so the canvas well
         # reads as the deepest layer; fields step up again inside them.
@@ -1107,10 +1086,10 @@ class DesignerWorkspace(QWidget):
         raised = tint(fg, 0.035) if dark else tint(fg, 0.025)
         hover = tint(fg, 0.06)
         mono = '"Cascadia Mono", Consolas, Menlo, "DejaVu Sans Mono", monospace'
-        arrow = _icon_file("chevron-down", 12, muted_fg)
-        closed = _icon_file("chevron-right", 12, muted_fg)
-        opened = _icon_file("chevron-down", 12, muted_fg)
-        check = _icon_file("check", 11, primary_fg)
+        arrow = icon_file("chevron-down", 12, muted_fg)
+        closed = icon_file("chevron-right", 12, muted_fg)
+        opened = icon_file("chevron-down", 12, muted_fg)
+        check = icon_file("check", 11, primary_fg)
         primary_grad = (f"qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 {primary}, "
                         f"stop:1 {tint(info, 0.95)})")
         self.setStyleSheet(f"""

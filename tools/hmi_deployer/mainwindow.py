@@ -5,8 +5,6 @@ Purpose: Main application window, layout, actions, and state machine.
 """
 import os
 import json
-import time
-import re
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QApplication,
     QSplitter, QGroupBox, QFormLayout, QLineEdit, QProgressBar,
@@ -18,20 +16,27 @@ from PySide6.QtGui import QColor, QTextCharFormat, QTextCursor
 from .devicepanel import DevicePanel, PANEL_PRESETS
 from .live_preview import LivePreviewWindow
 from .deployer import (
-    DependencyWorker, PackageWorker, validate_bundle, detect_bundle,
-    detect_qt_binding, write_manifest,
+    validate_bundle, detect_bundle, detect_qt_binding, write_manifest,
 )
 from .telemetry import TelemetrySimulator, TelemetryRelay
 from .ssh import (
-    LOG_UNITS, SshWorker, UploadWorker, build_activate_command,
-    build_dep_check_command, build_logs_command,
-    build_release_list_command, build_ssh_cmd, build_upload_cmd,
-    parse_release_line,
+    build_activate_command, build_logs_command, build_release_list_command,
+    build_ssh_cmd, parse_release_line,
 )
-from .qt_deploy import QtRuntimeDeployMixin
+from .deploy_flow import DeployFlow
+from .deploy_progress import DeployProgress
+from .panel_transport import (
+    INSTALL_TIMEOUT_S, SSH_SHORT_TIMEOUT_S, SSH_TEST_TIMEOUT_S, Connection,
+    PanelTransport,
+)
 from .scaffold import create_bundle
 from .taglab import TagLabSender
 from .readiness_core import audit_readiness
+from .panel_log import LOG_HISTORY_LINES, PanelLogView
+from .panel_probe import (
+    DISPLAY_PROBE_COMMAND, MEMORY_PROFILE_COMMAND, format_bytes, format_kib,
+    parse_display_resolution, parse_memory_profile_line,
+)
 
 try:
     from ui.python.shadcn import apply, icon, qml_import_path
@@ -44,28 +49,6 @@ except ImportError:
 # Product version, shown hard right in the footer. Single source of truth.
 APP_VERSION = "0.1.4"
 
-# Exact, machine-readable marker emitted by DISPLAY_PROBE_COMMAND over SSH.
-DISPLAY_RESOLUTION_RE = re.compile(r"^HMI_DISPLAY=(\d{1,5})x(\d{1,5})$")
-
-# Prefer the connected DRM mode. Some embedded BSPs expose only a framebuffer,
-# so virtual_size is kept as a fallback. The final ':' makes an unavailable
-# display probe non-fatal to Connect / Test.
-DISPLAY_PROBE_COMMAND = (
-    "for connector in /sys/class/drm/card*-*; do "
-    "if [ -f \"$connector/status\" ] && "
-    "[ \"$(cat \"$connector/status\")\" = connected ] && "
-    "[ -s \"$connector/modes\" ]; then "
-    "mode=\"$(head -n 1 \"$connector/modes\")\"; "
-    "echo \"HMI_DISPLAY=$mode\"; exit 0; fi; done; "
-    "if [ -r /sys/class/graphics/fb0/virtual_size ]; then "
-    "size=\"$(tr ',' 'x' < /sys/class/graphics/fb0/virtual_size)\"; "
-    "echo \"HMI_DISPLAY=$size\"; fi; :"
-)
-
-# Profile records are deliberately line-oriented so the existing SSH worker can
-# stream them into the UI without a second protocol or a temporary remote file.
-MEMORY_PROFILE_PREFIX = "HMI_PROFILE_"
-
 # Shown in place of a measurement the SOM has not reported yet.
 PROFILE_PENDING_TEXT = "Measuring…"
 
@@ -74,107 +57,8 @@ PROFILE_PENDING_TEXT = "Measuring…"
 # its caption on one side, three stacked cards on the other.
 DEFAULT_WINDOW_HEIGHT = 1000
 
-# All size values except COMPRESSED_BYTES are KiB. The compressed measurement
-# is streamed through tar|wc rather than written to /tmp, preserving the
-# installer's tmpfs-space guarantee even for a large application.
-#
-# Field order is load-bearing. Recompressing the active release is the one
-# expensive step here -- three minutes for a 300 MiB bundle -- and it used to
-# sit in the middle, which meant storage, filesystem and RAM were all held
-# behind it. The panel showed three fields and zeroes for everything else until
-# the tar finished, which reads as a refresh that did not refresh. Every cheap
-# field is now emitted first and streams in immediately; only the compressed
-# figure waits, and it announces itself through STAGE while it works.
-MEMORY_PROFILE_COMMAND = (
-    "current=$(readlink -f /opt/hmi_apps/current 2>/dev/null || true); "
-    "if [ -n \"$current\" ] && [ -d \"$current\" ]; then "
-    "echo \"HMI_PROFILE_RELEASE=${current##*/}\"; "
-    "echo \"HMI_PROFILE_DEPLOY_PATH=$current\"; "
-    "app_kb=$(du -sk \"$current\" 2>/dev/null | awk '{print $1}'); "
-    "echo \"HMI_PROFILE_APP_KB=${app_kb:-0}\"; "
-    "else echo \"HMI_PROFILE_RELEASE=No active deployment\"; "
-    "echo \"HMI_PROFILE_DEPLOY_PATH=/opt/hmi_apps/current\"; "
-    "echo \"HMI_PROFILE_APP_KB=0\"; fi; "
-    "releases_kb=$(du -sk /opt/hmi_apps/releases 2>/dev/null | awk '{print $1}'); "
-    "echo \"HMI_PROFILE_RELEASES_KB=${releases_kb:-0}\"; "
-    "set -- $(df -kP / 2>/dev/null | awk 'NR == 2 {print $2, $3, $4}'); "
-    "echo \"HMI_PROFILE_ROOT_KB=${1:-0}\"; "
-    "echo \"HMI_PROFILE_USED_KB=${2:-0}\"; "
-    "echo \"HMI_PROFILE_FREE_KB=${3:-0}\"; "
-    "ram_kb=$(awk '/MemAvailable:/ {print $2; exit}' /proc/meminfo 2>/dev/null); "
-    "echo \"HMI_PROFILE_RAM_AVAILABLE_KB=${ram_kb:-0}\"; "
-    "if [ -n \"$current\" ] && [ -d \"$current\" ]; then "
-    "echo \"HMI_PROFILE_STAGE=Calculating compressed package size…\"; "
-    "compressed_bytes=$(tar -C \"$current\" -czf - . 2>/dev/null | wc -c); "
-    "echo \"HMI_PROFILE_COMPRESSED_BYTES=${compressed_bytes:-0}\"; "
-    "else echo \"HMI_PROFILE_COMPRESSED_BYTES=0\"; fi; :"
-)
-
-
-def parse_display_resolution(line: str):
-    """Parse a resolution marker emitted by the remote SOM.
-
-    Args:
-        line: One line of combined SSH stdout/stderr.
-
-    Returns:
-        A ``(width, height)`` pixel tuple for a valid marker, otherwise None.
-    """
-    match = DISPLAY_RESOLUTION_RE.fullmatch(line.strip())
-    if match is None:
-        return None
-    width, height = (int(value) for value in match.groups())
-    return (width, height) if width > 0 and height > 0 else None
-
-
-def parse_memory_profile_line(line: str):
-    """Parse one machine-readable memory-profile field from SSH output.
-
-    Args:
-        line: One line of remote stdout/stderr.
-
-    Returns:
-        A ``(field, value)`` tuple without the profile prefix, or None when
-        the line is ordinary console output.
-    """
-    line = line.strip()
-    if not line.startswith(MEMORY_PROFILE_PREFIX):
-        return None
-    field, separator, value = line[len(MEMORY_PROFILE_PREFIX):].partition("=")
-    return (field, value) if separator and field else None
-
-
-def format_kib(value):
-    """Format a non-negative KiB value for a compact status label."""
-    value = max(0, int(value))
-    if value >= 1024 * 1024:
-        return f"{value / (1024 * 1024):.2f} GiB"
-    if value >= 1024:
-        return f"{value / 1024:.1f} MiB"
-    return f"{value} KiB"
-
-
-def format_bytes(value):
-    """Format a non-negative byte count for a compact status label."""
-    value = max(0, int(value))
-    if value >= 1024 * 1024 * 1024:
-        return f"{value / (1024 * 1024 * 1024):.2f} GiB"
-    if value >= 1024 * 1024:
-        return f"{value / (1024 * 1024):.1f} MiB"
-    if value >= 1024:
-        return f"{value / 1024:.1f} KiB"
-    return f"{value} B"
-
 # ---- SSH step budgets -------------------------------------------------------
-# One timeout cannot serve every step of a deploy: the commands differ in cost
-# by three orders of magnitude. Each is a watchdog, not an expectation.
-
-# Commands that answer immediately (mkdir, a checksum file, rollback, restart).
-SSH_SHORT_TIMEOUT_S = 30
-
-# A connection survey invokes systemd and hmi-install status on the SOM. Those
-# are normally quick, but a busy target may need longer than a filesystem mkdir.
-SSH_TEST_TIMEOUT_S = 60
+# The other budgets are in panel_transport.py.
 
 # Recompressing a release is streamed on the SOM and is intentionally allowed
 # more time than a simple SSH status operation. A 314 MiB release measured at
@@ -183,97 +67,8 @@ SSH_TEST_TIMEOUT_S = 60
 # was really a deadline.
 MEMORY_PROFILE_TIMEOUT_S = 420
 
-# A journal follow has no natural end: it runs until the user stops it or
-# the panel goes away. The watchdog is a backstop against a session that has
-# silently died, not an expectation of how long anyone watches logs.
-LOG_FOLLOW_TIMEOUT_S = 24 * 60 * 60
 
-# How much journal history to fetch before following.
-LOG_HISTORY_LINES = 200
-
-# Lines kept in memory. A panel that logs steadily for a day would grow the
-# view without bound; this keeps the most recent window instead.
-LOG_BUFFER_LINES = 5000
-# Journal lines arriving within this window share one repaint of the view.
-LOG_RENDER_DELAY_MS = 50
-
-# Fallback for callers that do not say what they are running.
-DEFAULT_SSH_TIMEOUT_S = 60
-
-# `hmi-install install` waits up to GUI_READY_TIMEOUT (25 s) for the panel to
-# render, and on failure rolls back and restarts again before it exits. On an
-# idle panel the whole thing measures 14 s; the allowance is for a panel that
-# is busy running the application it is about to replace, where every step --
-# extraction, two systemctl calls, the readiness wait, the rollback path --
-# competes with it for the same cores.
-INSTALL_TIMEOUT_S = 300
-
-# Bundle upload: a fixed allowance plus time proportional to the payload. The
-# floor rate is deliberately pessimistic (256 KiB/s) so a slow or congested
-# field link is not mistaken for a hang.
-SCP_BASE_TIMEOUT_S = 60
-SCP_MIN_BYTES_PER_S = 256 * 1024
-
-# Asked of the panel when an install is cut off before it reported a result.
-#
-# `hmi-install` rolls a release that will not render back on its own, but only
-# if it survives long enough to do it: our watchdog killing the ssh, or the link
-# dropping, takes the installer with it and can leave `current` pointing at a
-# release that never came up. The panel is the only authority on what actually
-# happened, so it is asked -- and it undoes the swap itself if the GUI is not
-# running.
-INSTALL_RECOVERY_COMMAND = (
-    'echo "HMI_CURRENT=$(basename "$(readlink -f /opt/hmi_apps/current)")"; '
-    'if hmi-install status 2>/dev/null | grep -qE "^gui:[[:space:]]+ready"; '
-    'then echo "HMI_RECOVER=ok"; else echo "HMI_RECOVER=rollback"; '
-    "hmi-install rollback; fi"
-)
-
-# ---- Deploy progress model --------------------------------------------------
-# Percentages are apportioned by how long each phase actually takes, not by how
-# many phases there are: on any real bundle the upload dominates everything
-# else, so a bar that gave each step equal weight would sit at 40% for minutes
-# and then sprint. Upload progress is exact (bytes sent); the install phase is
-# advanced by the installer's own STEP lines.
-PROGRESS_PACKAGED = 6
-PROGRESS_UPLOAD_START = 8
-PROGRESS_UPLOAD_END = 72
-PROGRESS_INSTALL_START = 75
-
-# Installer STEP tags in the order hmi-install emits them, mapped to the bar.
-# Tags absent from a given run (a first install emits no prune) simply never
-# fire; the bar is monotonic because each tag sets an absolute value.
-INSTALL_STEP_PROGRESS = {
-    "install-start": 76,
-    "validate-path": 78,
-    "verify-sha256": 82,
-    "extract": 88,
-    "validate-manifest": 90,
-    "save-previous": 91,
-    "swap-symlink": 93,
-    "restart-gui": 96,
-    "enable-boot": 98,
-    "prune": 99,
-    "install-complete": 100,
-}
-
-# What each STEP tag is doing, for the stage caption under the bar.
-INSTALL_STEP_LABEL = {
-    "install-start": "Starting install on the panel",
-    "validate-path": "Checking the uploaded bundle",
-    "verify-sha256": "Verifying checksum",
-    "extract": "Extracting release",
-    "validate-manifest": "Validating manifest on the target",
-    "save-previous": "Recording the current release for rollback",
-    "swap-symlink": "Switching the panel to the new release",
-    "restart-gui": "Restarting the UI and waiting for it to render",
-    "enable-boot": "Setting it as the boot default",
-    "prune": "Pruning old releases",
-    "install-complete": "Deployment complete",
-}
-
-
-class MainWindow(QtRuntimeDeployMixin, QMainWindow):
+class MainWindow(QMainWindow):
     def __init__(self, exit_after_ms=0):
         super().__init__()
         self.setWindowTitle("EmbeddedDisplay Studio")
@@ -306,25 +101,14 @@ class MainWindow(QtRuntimeDeployMixin, QMainWindow):
         self._profile_values = {}
         self._profile_bars = {}
         self._profile_bar_values = {}
-        # Releases the panel reported, and the live journal follow.
+        # Releases the panel reported.
         self._releases = []
-        self._log_worker = None
-        self._log_lines = []
-        self.ssh_worker = None
-        # Every SSH/SCP worker still running. A deploy chains four of them, and
-        # a QThread destroyed while running takes the process down with it.
-        self._ssh_workers = []
-        # When the current bundle upload began, for the throughput line.
-        self._upload_started = 0.0
-        # Set once a deploy has failed, so later steps cannot paint over it.
-        self._deploy_failed = False
-        self._last_install_step = ""
-        # Bumped by every deploy. A callback carrying an older number belongs
-        # to a deployment that is over, and must not touch the bar, the
-        # console, or the temporary files of the one running now.
-        self._deploy_generation = getattr(self, "_deploy_generation", 0) + 1
-        # Last line any SSH/SCP step printed, so a failure can name its cause.
-        self._last_transport_line = ""
+        # Commands and uploads to the panel, and what they say about the link.
+        self.transport = PanelTransport(self)
+        self.transport.message.connect(self.log)
+        self.transport.started.connect(lambda: self.btn_deploy.setEnabled(False))
+        self.transport.commandFinished.connect(self._on_command_finished)
+        self.transport.uploadFinished.connect(self._on_upload_finished)
         # Whether the currently loaded bundle passed validate_bundle.
         self._bundle_is_valid = False
         # Link state for readiness auditing: idle, connecting, connected, fault.
@@ -332,6 +116,12 @@ class MainWindow(QtRuntimeDeployMixin, QMainWindow):
 
         self.setup_ui()
         self.apply_theme()
+
+        self.deploy = DeployFlow(self.transport, self.deploy_progress, dialog_parent=self)
+        self.deploy.message.connect(self.log)
+        self.deploy.stopped.connect(self._allow_deploy)
+        self.deploy.settled.connect(self.start_relay)
+        self.deploy.settled.connect(self._allow_deploy)
 
         # closeEvent covers the user shutting the window, but not every way the
         # application can end: app.quit(), the last window closing, or a signal
@@ -594,9 +384,7 @@ class MainWindow(QtRuntimeDeployMixin, QMainWindow):
         leaves with the relay (_stop_all_senders does that).
         """
         if self._link_state == "connecting":
-            for worker in list(self._ssh_workers):
-                if getattr(worker, "isRunning", lambda: False)():
-                    worker.cancel()
+            self.transport.cancel_running()
             self.log("Connection attempt cancelled.")
         elif self._link_state == "connected":
             self.log("Disconnected from the panel.")
@@ -1273,39 +1061,10 @@ class MainWindow(QtRuntimeDeployMixin, QMainWindow):
             release_actions.setColumnStretch(column, 1)
         release_layout.addLayout(release_actions)
 
-        # The four steps, driven by the same calls as the bar below.
-        from .deploy_steps import DeploySteps
-        self.deploy_steps = DeploySteps()
-        release_layout.addWidget(self.deploy_steps)
-
-        # Deployment progress. A deploy spends most of its wall clock inside
-        # one silent scp, so without this the tool looks frozen for minutes on
-        # a large bundle -- which has been reported as a hang more than once.
-        # The fixed slot keeps the card's height steady while it fills.
-        self.progress_slot = QWidget()
-        self.progress_slot.setObjectName("deploymentProgressSlot")
-        self.progress_slot.setFixedHeight(46)
-        progress_layout = QVBoxLayout(self.progress_slot)
-        progress_layout.setContentsMargins(0, 0, 0, 0)
-        progress_layout.setSpacing(4)
-        self.progress = QProgressBar()
-        self.progress.setObjectName("deploymentProgressBar")
-        self.progress.setRange(0, 100)
-        self.progress.setValue(0)
-        # The percentage belongs in the stage line; the bar stays a clean
-        # visual indicator.
-        self.progress.setTextVisible(False)
-        self.progress.setFormat("%p%")
-        self.progress.setFixedHeight(8)
-        self.progress.setVisible(True)
-        progress_layout.addWidget(self.progress)
-        self.lbl_stage = QLabel("Ready to deploy")
-        self.lbl_stage.setWordWrap(False)
-        self.lbl_stage.setFixedHeight(24)
-        self.lbl_stage.setStyleSheet("color: #a1a1aa;")
-        self.lbl_stage.setVisible(True)
-        progress_layout.addWidget(self.lbl_stage)
-        release_layout.addWidget(self.progress_slot)
+        self.deploy_progress = DeployProgress()
+        self.deploy_progress.activeChanged.connect(self._deploy_beam.set_active)
+        self.deploy_progress.failedWith.connect(self._on_deploy_failed)
+        release_layout.addWidget(self.deploy_progress)
         right_layout.addWidget(release_box)
 
         columns = QHBoxLayout()
@@ -1505,45 +1264,10 @@ class MainWindow(QtRuntimeDeployMixin, QMainWindow):
         self.simulate_drawer.tabBar().setExpanding(False)
         self.simulate_drawer.addTab(self.taglab_panel.commands_widget, "Commands")
 
-        logs_page = QWidget()
-        logs_page.setObjectName("panelLogPage")
-        logs_layout = QVBoxLayout(logs_page)
-        logs_layout.setContentsMargins(10, 8, 10, 8)
-        logs_layout.setSpacing(6)
-        logs_controls = QHBoxLayout()
-        logs_controls.setSpacing(8)
-        self.btn_logs_follow = QPushButton("Start Following")
-        self.btn_logs_follow.setProperty("variant", "default")
-        self.btn_logs_follow.setProperty("deploymentAction", True)
-        self._themed_icon(self.btn_logs_follow, "activity")
-        self.btn_logs_follow.setFixedHeight(28)
-        self.btn_logs_follow.setToolTip("Follow the journal of the panel's loader and hardware daemon")
-        self.btn_logs_follow.clicked.connect(self.on_toggle_logs)
-
-        self.inp_log_filter = QLineEdit()
-        self.inp_log_filter.setPlaceholderText("Filter (substring, case-insensitive)")
-        self.inp_log_filter.setObjectName("targetDetailInput")
-        self.inp_log_filter.textChanged.connect(self._render_logs)
-
-        self.btn_logs_clear = QPushButton("Clear")
-        self.btn_logs_clear.setProperty("variant", "outline")
-        self.btn_logs_clear.setProperty("deploymentAction", True)
-        self.btn_logs_clear.setFixedHeight(28)
-        self.btn_logs_clear.clicked.connect(self.on_clear_logs)
-
-        logs_controls.addWidget(self.btn_logs_follow)
-        logs_controls.addWidget(self.inp_log_filter, 1)
-        logs_controls.addWidget(self.btn_logs_clear)
-        logs_layout.addLayout(logs_controls)
-
-        self.logs_view = QPlainTextEdit()
-        self.logs_view.setObjectName("panelLogView")
-        self.logs_view.setReadOnly(True)
-        self.logs_view.setPlaceholderText(
-            "Not following. Connect to the panel and press Start Following."
-        )
-        logs_layout.addWidget(self.logs_view, 1)
-        self.simulate_drawer.addTab(logs_page, "Panel log")
+        self.panel_log = PanelLogView(self._panel_log_command)
+        self.panel_log.message.connect(self.log)
+        self._themed_icon(self.panel_log.btn_follow, "activity")
+        self.simulate_drawer.addTab(self.panel_log, "Panel log")
         simulate_split.addWidget(self.simulate_drawer)
         simulate_split.setStretchFactor(0, 3)
         simulate_split.setStretchFactor(1, 2)
@@ -2303,7 +2027,7 @@ class MainWindow(QtRuntimeDeployMixin, QMainWindow):
                     "Profile incomplete — see Console Output"
                 )
 
-        self.run_ssh_worker(
+        self.transport.run(
             cmd,
             "Memory Profile",
             callback=on_finished,
@@ -2444,7 +2168,7 @@ class MainWindow(QtRuntimeDeployMixin, QMainWindow):
                 f"Bundle Valid: {manifest.get('name')} v{manifest.get('version')}  [{kind}]"
             )
             self.val_label.setStyleSheet("color: #22c55e;")  # success
-            self.btn_deploy.setEnabled(True)
+            self._allow_deploy()
             self.btn_live_preview.setEnabled(manifest.get("runtime", "qml") in ("qml", "edsui"))
 
             if self._right_tabs.currentWidget() in (self.designer_workspace, self._ai_tab):
@@ -2572,6 +2296,8 @@ class MainWindow(QtRuntimeDeployMixin, QMainWindow):
         self.load_bundle(bundle_dir)
         if self.btn_deploy.isEnabled():
             self.on_deploy()
+        elif self.deploy.active:
+            self.log("A deploy is already running; press Deploy again when it ends.")
 
     def _stop_all_senders(self) -> None:
         """
@@ -2724,204 +2450,67 @@ class MainWindow(QtRuntimeDeployMixin, QMainWindow):
         self.log(f"Panel tag catalogue: {len(tags)} tag(s) offered in the Designer.")
 
     # ------------------------------------------------------------------
-    # Deployment progress
+    # What the transport and the deploy report
     # ------------------------------------------------------------------
 
-    def _progress_begin(self) -> None:
-        """Shows the bar at zero, in its neutral colour, for a new deploy."""
-        self._deploy_beam.set_active(True)
-        self.progress.setVisible(True)
-        self.progress.setRange(0, 100)
-        self.progress.setFormat("%p%")
-        self.progress.setStyleSheet("")
-        self.progress.setValue(0)
-        self.lbl_stage.setVisible(True)
-        self.lbl_stage.setStyleSheet("color: #a1a1aa;")
-        self.lbl_stage.setText("Preparing...")
-        self._deploy_failed = False
-        if hasattr(self, "deploy_steps"):
-            self.deploy_steps.reset()
-            self.deploy_steps.advance_to(0, "Preparing...")
-
-    def _progress_busy(self, stage: str) -> None:
-        """
-        Puts the bar in its indeterminate state for work of unknown length.
-
-        Args:
-            stage: caption shown under the bar.
-
-        Packaging cannot report a percentage -- the cost is dominated by files
-        the packer has not looked at yet -- but it can report that it is
-        running. A bar sweeping under a stage line is the difference between a
-        tool that is working and a window that has stopped answering.
-        """
-        self.progress.setRange(0, 0)
-        self.progress.setFormat("")
-        self.lbl_stage.setText(stage)
-        if hasattr(self, "deploy_steps"):
-            # Checking imports and the panel's packages is validation;
-            # building the archive is packaging.
-            self.deploy_steps.advance_to(1 if "Packag" in stage else 0, stage)
-
-    def _progress_cancel(self, reason: str) -> None:
-        """
-        Stand the bar down without calling it a failure.
-
-        Args:
-            reason: caption shown under the bar.
-
-        A deploy the operator called off is not a fault, and painting it red
-        would teach them to ignore red.
-        """
-        self._deploy_beam.set_active(False)
-        self.progress.setRange(0, 100)
-        self.progress.setValue(0)
-        self.progress.setFormat("%p%")
-        self.progress.setStyleSheet("")
-        self.lbl_stage.setStyleSheet("color: #a1a1aa;")
-        self.lbl_stage.setText(reason)
-        if hasattr(self, "deploy_steps"):
-            self.deploy_steps.reset(reason)
-
-    def _progress_set(self, percent: int, stage: str = "") -> None:
-        """
-        Moves the bar forward.
-
-        Args:
-            percent: absolute value, 0-100.
-            stage: caption shown under the bar; blank leaves it unchanged.
-
-        Never moves backwards, and never overwrites a failure: once a deploy
-        has failed the bar must keep saying so until the next attempt.
-        """
-        if self._deploy_failed:
-            return
-        if self.progress.maximum() == 0:
-            # Leaving the indeterminate state: a real percentage has arrived.
-            self.progress.setRange(0, 100)
-            self.progress.setValue(0)
-        self.progress.setValue(max(self.progress.value(), int(percent)))
-        if stage:
-            self.lbl_stage.setText(stage)
-        if hasattr(self, "deploy_steps"):
-            if percent >= PROGRESS_INSTALL_START:
-                self.deploy_steps.advance_to(3, stage)
-            elif percent >= PROGRESS_UPLOAD_START:
-                self.deploy_steps.advance_to(2, stage)
-            elif percent >= PROGRESS_PACKAGED:
-                self.deploy_steps.set_state(0, "done")
-                self.deploy_steps.set_state(1, "done", stage)
-
-    def _progress_fail(self, reason: str) -> None:
-        """
-        Marks the deployment failed: red bar, the reason kept on screen.
-
-        A failed deploy that merely stops leaves the operator reading a
-        half-filled bar and guessing. The panel itself is safe either way --
-        the installer rolls back on its own -- but the tool still has to say
-        plainly that this attempt did not land.
-        """
-        self._deploy_beam.set_active(False)
-        self._deploy_failed = True
-        self.progress.setVisible(True)
-        if self.progress.maximum() == 0:
-            # A failure during an indeterminate stage: stop the sweep, and fill
-            # the bar so the red says plainly that this attempt is over.
-            self.progress.setRange(0, 100)
-            self.progress.setValue(100)
-        self.progress.setFormat("Failed")
-        self.progress.setStyleSheet(
-            "QProgressBar::chunk { background-color: #ef4444; }"
+    def _connection(self) -> Connection:
+        """The panel the connection form points at now."""
+        return Connection(
+            self.inp_host.text().strip(), self.inp_user.text().strip(),
+            self.ssh_port(), self.inp_key.text().strip(),
         )
-        self.lbl_stage.setVisible(True)
-        self.lbl_stage.setStyleSheet("color: #ef4444;")
-        self.lbl_stage.setText(reason)
-        if hasattr(self, "deploy_steps"):
-            self.deploy_steps.fail_current(reason)
+
+    def _allow_deploy(self) -> None:
+        """Offer Deploy, if there is something to deploy and no deploy running.
+
+        A deploy is a chain of commands with host-side work between them, so
+        one command ending does not mean that the deploy has.
+        """
+        self.btn_deploy.setEnabled(self.bundle_dir is not None and not self.deploy.active)
+
+    def _on_upload_finished(self, code: int) -> None:
+        if code != 0:
+            self.device_panel.set_led_state(3)
+        self._allow_deploy()
+
+    def _on_command_finished(self, desc: str, code: int) -> None:
+        """Show on the link indicators what a finished command says of the link."""
+        if code == 0:
+            self.device_panel.set_led_state(1)  # Link up
+            if desc == "Test Connection":
+                self._set_link_state("connected")
+            if hasattr(self, "lbl_connection"):
+                self.lbl_connection.setText("●  LINK ESTABLISHED")
+                self.lbl_connection.setProperty("state", "connected")
+                self.lbl_connection.style().unpolish(self.lbl_connection)
+                self.lbl_connection.style().polish(self.lbl_connection)
+            if desc == "Test Connection":
+                self.start_relay()
+        else:
+            self.device_panel.set_led_state(3)  # Fault
+            if desc == "Test Connection":
+                self._set_link_state("fault")
+                if self.transport.host_key_mismatch:
+                    QTimer.singleShot(0, self._offer_to_forget_host_key)
+                # Nothing answered, so nothing reported a display. Leaving
+                # the previous panel's geometry up reads as a live value.
+                if self.detected_resolution is None:
+                    self.lbl_target_resolution.setText("Not detected")
+                else:
+                    width, height = self.detected_resolution
+                    self.lbl_target_resolution.setText(
+                        f"{width} x {height} px (last seen; not connected)"
+                    )
+            if hasattr(self, "lbl_connection"):
+                self.lbl_connection.setText("●  CONNECTION FAULT")
+                self.lbl_connection.setProperty("state", "fault")
+                self.lbl_connection.style().unpolish(self.lbl_connection)
+                self.lbl_connection.style().polish(self.lbl_connection)
+        self._allow_deploy()
+
+    def _on_deploy_failed(self, reason: str) -> None:
         self.log(f"DEPLOY FAILED: {reason}")
         self.device_panel.set_led_state(3)
-
-    HOST_KEY_MISMATCH = ("Host key verification failed", "REMOTE HOST IDENTIFICATION HAS CHANGED")
-
-    def _record_transport_line(self, line: str) -> None:
-        """Remember the last thing an SSH/SCP step said, for failure messages."""
-        text = line.strip()
-        if text:
-            self._last_transport_line = text
-            if any(marker in text for marker in self.HOST_KEY_MISMATCH):
-                self._host_key_mismatch = True
-
-    def _transport_failure(self, what: str, code: int) -> str:
-        """
-        Describe a failed SSH/SCP step by what actually went wrong.
-
-        Args:
-            what: the step, named for a sentence ("the bundle upload").
-            code: its exit code; -1 is this tool's watchdog, not the panel's.
-
-        Returns:
-            A sentence for the progress bar and the console.
-
-        ssh reports its own failures as 255, and the remote command never ran
-        at all in that case -- an unreachable panel, a refused key, or a panel
-        already holding its 64 SSH sessions all arrive that way. Blaming those
-        on whatever the step was trying to do sent people looking at the panel
-        filesystem for a problem that was never there.
-        """
-        detail = self._last_transport_line
-        if code == -1:
-            return (
-                f"The panel stopped responding during {what}"
-                + (f": {detail}" if detail else ".")
-            )
-        if code == 255:
-            return (
-                "Could not reach the panel over SSH: "
-                + (detail or "ssh exited 255 without saying why")
-            )
-        return (
-            f"{what.capitalize()} failed on the panel (exit {code})"
-            + (f": {detail}" if detail else ".")
-        )
-
-    def _progress_succeed(self) -> None:
-        """Marks the deployment complete: full green bar."""
-        self.progress.setValue(100)
-        self.progress.setFormat("Deployed")
-        self.progress.setStyleSheet(
-            "QProgressBar::chunk { background-color: #22c55e; }"
-        )
-        self.lbl_stage.setStyleSheet("color: #22c55e;")
-        self.lbl_stage.setText("Running on the panel, and set as the boot default.")
-        if hasattr(self, "deploy_steps"):
-            self.deploy_steps.finish("Running, and the boot default")
-
-    def _on_install_line(self, line: str) -> None:
-        """
-        Advances the bar from the installer's machine-readable STEP output.
-
-        The installer prints `STEP <tag> <ok|fail> [detail]` for every stage it
-        completes (CONTRACT section 6), which is a far better progress source
-        than a timer: it reports what the panel has actually done. A `fail`
-        marks the deployment failed and names the step.
-        """
-        if not line.startswith("STEP "):
-            return
-        parts = line.split(None, 3)
-        if len(parts) < 3:
-            return
-        tag, status = parts[1], parts[2]
-        detail = parts[3] if len(parts) > 3 else ""
-
-        self._last_install_step = INSTALL_STEP_LABEL.get(tag, tag)
-        if status == "fail":
-            self._progress_fail(
-                f"{INSTALL_STEP_LABEL.get(tag, tag)} failed: {detail}".strip()
-            )
-            return
-        if tag in INSTALL_STEP_PROGRESS:
-            self._progress_set(INSTALL_STEP_PROGRESS[tag],
-                               INSTALL_STEP_LABEL.get(tag, tag))
 
     def log(self, text):
         """Append one console line with a semantic transport colour."""
@@ -3004,7 +2593,7 @@ class MainWindow(QtRuntimeDeployMixin, QMainWindow):
             if code == 0 and self._right_tabs.currentWidget() is self._profile_page:
                 self.refresh_memory_profile()
 
-        self.run_ssh_worker(
+        self.transport.run(
             cmd,
             "Test Connection",
             callback=on_test_finished,
@@ -3012,231 +2601,8 @@ class MainWindow(QtRuntimeDeployMixin, QMainWindow):
             line_hook=self._record_detected_resolution,
         )
 
-    def run_upload_worker(self, cmd, local_path, total_bytes, desc, callback=None,
-                          timeout_s=DEFAULT_SSH_TIMEOUT_S):
-        """
-        Streams a file to the panel, driving the progress bar from bytes sent.
-
-        Args:
-            cmd: argv that consumes the file on stdin (build_upload_cmd).
-            local_path: the file to send.
-            total_bytes: its size, for the percentage.
-            desc: label used in the console.
-            callback: called with the exit code on completion.
-            timeout_s: watchdog for the whole transfer.
-
-        Side effects: same worker-lifetime handling as run_ssh_worker.
-        """
-        self.btn_deploy.setEnabled(False)
-        started = time.monotonic()
-        worker = UploadWorker(cmd, local_path, timeout_s=timeout_s, parent=self)
-        self._ssh_workers.append(worker)
-        self._last_transport_line = ""
-        self._host_key_mismatch = False
-        worker.outputLine.connect(self.log)
-        worker.outputLine.connect(self._record_transport_line)
-        worker.error.connect(self._record_transport_line)
-
-        span = PROGRESS_UPLOAD_END - PROGRESS_UPLOAD_START
-
-        def on_progress(sent, total):
-            if not total:
-                return
-            fraction = sent / total
-            self._progress_set(
-                PROGRESS_UPLOAD_START + fraction * span,
-                f"Uploading {sent / (1024 * 1024):.1f} / "
-                f"{total / (1024 * 1024):.1f} MB "
-                f"({sent / max(time.monotonic() - started, 1e-6) / 1024:.0f} KB/s)",
-            )
-
-        worker.progress.connect(on_progress)
-
-        def on_finished(code):
-            elapsed = time.monotonic() - started
-            self.log(f"{desc} exited with {code} ({elapsed:.0f}s)")
-            if code != 0:
-                self.device_panel.set_led_state(3)
-            self.btn_deploy.setEnabled(self.bundle_dir is not None)
-            worker.wait(2000)
-            if worker in self._ssh_workers:
-                self._ssh_workers.remove(worker)
-            if callback:
-                callback(code)
-
-        worker.finished.connect(on_finished)
-        worker.error.connect(self.log)
-        worker.start()
-
-    def run_ssh_worker(self, cmd, desc, callback=None, timeout_s=DEFAULT_SSH_TIMEOUT_S,
-                       heartbeat_s=0, line_hook=None):
-        """
-        Runs one SSH/SCP command off the UI thread and reports its exit code.
-
-        Args:
-            cmd: the argv list to execute.
-            desc: human label used in the console and in the LED logic.
-            callback: called with the exit code once the command completes,
-                after the console line has been written. A deploy is a chain of
-                these, so a step that drops its callback silently ends the
-                deployment -- see on_deploy.
-            timeout_s: watchdog for this specific command. One value cannot fit
-                every step: a mkdir answers instantly, an scp of a large bundle
-                takes minutes, and `hmi-install install` deliberately blocks for
-                up to GUI_READY_TIMEOUT (25 s) waiting for the panel to render.
-            heartbeat_s: when non-zero, write a console line every this many
-                seconds for as long as the command runs. scp prints its progress
-                meter only to a terminal, so a multi-minute upload through a
-                pipe produces no output at all until it finishes -- which reads
-                as a hang, and has been reported as one. A step that says how
-                long it has been running is the difference between "working"
-                and "frozen".
-            line_hook: called with every output line, in addition to the
-                console. The install step uses it to drive the progress bar
-                from the installer's own STEP output.
-
-        Side effects: disables the deploy button for the duration, keeps the
-        worker referenced until its thread has actually finished.
-        """
-        self.btn_deploy.setEnabled(False)
-        started = time.monotonic()
-        worker = SshWorker(cmd, timeout_s=timeout_s, parent=self)
-        # Hold a strong reference for the lifetime of the thread. Overwriting a
-        # single self.ssh_worker attribute -- which is what the chained deploy
-        # does, four times in a row -- dropped the last reference to a QThread
-        # that had emitted finished() but not yet returned from run(), and Qt
-        # aborts the process when a running QThread is destroyed.
-        self._ssh_workers.append(worker)
-        self.ssh_worker = worker
-        self._last_transport_line = ""
-        worker.outputLine.connect(self.log)
-        worker.outputLine.connect(self._record_transport_line)
-        worker.error.connect(self._record_transport_line)
-        if line_hook is not None:
-            worker.outputLine.connect(line_hook)
-
-        pulse = None
-        if heartbeat_s > 0:
-            pulse = QTimer(self)
-            pulse.setInterval(heartbeat_s * 1000)
-            pulse.timeout.connect(
-                lambda: self.log(
-                    f"  {desc}: {time.monotonic() - started:.0f}s elapsed"
-                    f"{self._heartbeat_detail(desc)}..."
-                )
-            )
-            pulse.start()
-
-        def on_finished(code):
-            if pulse is not None:
-                pulse.stop()
-            elapsed = time.monotonic() - started
-            self.log(f"{desc} exited with {code} ({elapsed:.0f}s)")
-            if code == 0:
-                self.device_panel.set_led_state(1)  # Link up
-                if desc == "Test Connection":
-                    self._set_link_state("connected")
-                if hasattr(self, "lbl_connection"):
-                    self.lbl_connection.setText("●  LINK ESTABLISHED")
-                    self.lbl_connection.setProperty("state", "connected")
-                    self.lbl_connection.style().unpolish(self.lbl_connection)
-                    self.lbl_connection.style().polish(self.lbl_connection)
-                if desc == "Test Connection":
-                    self.start_relay()
-            else:
-                self.device_panel.set_led_state(3)  # Fault
-                if desc == "Test Connection":
-                    self._set_link_state("fault")
-                    if getattr(self, "_host_key_mismatch", False):
-                        QTimer.singleShot(0, self._offer_to_forget_host_key)
-                    # Nothing answered, so nothing reported a display. Leaving
-                    # the previous panel's geometry up reads as a live value.
-                    if self.detected_resolution is None:
-                        self.lbl_target_resolution.setText("Not detected")
-                    else:
-                        width, height = self.detected_resolution
-                        self.lbl_target_resolution.setText(
-                            f"{width} x {height} px (last seen; not connected)"
-                        )
-                if hasattr(self, "lbl_connection"):
-                    self.lbl_connection.setText("●  CONNECTION FAULT")
-                    self.lbl_connection.setProperty("state", "fault")
-                    self.lbl_connection.style().unpolish(self.lbl_connection)
-                    self.lbl_connection.style().polish(self.lbl_connection)
-            self.btn_deploy.setEnabled(self.bundle_dir is not None)
-            # run() emits this as its last act, so the thread is at most
-            # microseconds from returning; the bounded wait keeps the object
-            # alive across that window without stalling the UI.
-            worker.wait(2000)
-            if worker in self._ssh_workers:
-                self._ssh_workers.remove(worker)
-            if callback:
-                callback(code)
-
-        worker.finished.connect(on_finished)
-        worker.error.connect(self.log)
-        worker.start()
-
-    def _heartbeat_detail(self, desc: str) -> str:
-        """
-        Name what the panel last reported, so a long wait is not a blank one.
-
-        Args:
-            desc: the step label the worker was given.
-
-        Returns:
-            A clause for the heartbeat line, or "" when there is nothing to add.
-
-        An install that takes two minutes on a loaded panel used to print
-        nothing but a rising number, which reads as a hang -- especially once
-        the application is visibly up on the panel and the tool still appears
-        to be waiting for something.
-        """
-        if desc != "Install":
-            return ""
-        step = getattr(self, "_last_install_step", "")
-        return f" (last step: {step})" if step else ""
-
-    def _discard_packaging_dir(self, path: str = "") -> None:
-        """Remove the temp directory holding a deployment's tarball.
-
-        Args:
-            path: the directory to remove. Defaults to the one this window
-                currently records, which is only correct when the caller knows
-                no newer deploy has started.
-
-        Returns: nothing
-        Side effects: deletes the directory tree, and forgets it if it is the
-            one on record.
-        Never raises: failing to tidy up must not fail or interrupt a deploy.
-
-        Every deploy names the directory it created. A deploy step that
-        finishes late -- an install whose watchdog fired minutes ago, say --
-        used to delete whatever directory was on record at the moment it ran,
-        which by then belonged to the deploy that replaced it: the tarball
-        uploaded, and its checksum was gone before it could follow.
-        """
-        target = path or getattr(self, "_packaging_dir", None)
-        if not target:
-            return
-        if getattr(self, "_packaging_dir", None) == target:
-            self._packaging_dir = None
-        try:
-            import shutil
-            shutil.rmtree(target, ignore_errors=True)
-        except Exception:
-            pass
-
     def on_deploy(self):
-        """
-        Packages the loaded bundle and installs it on the panel.
-
-        Packaging runs on a worker thread; the rest is three SSH/SCP steps
-        chained through completion callbacks: upload tarball (which creates the
-        landing directory) -> scp checksum -> hmi-install install. Each step
-        only starts once the previous one has exited 0, so a failure anywhere
-        stops the deployment with the failing step named in the console.
-        """
+        """Check that the project is fit to deploy, then hand it to DeployFlow."""
         from designer.ide.project_handoff import deployment_issues
         issues = deployment_issues(self.bundle_dir) if self.bundle_dir else ["Open a project first"]
         workspace = getattr(self, "designer_workspace", None)
@@ -3248,450 +2614,10 @@ class MainWindow(QtRuntimeDeployMixin, QMainWindow):
             return
         self.save_settings()
         self.log(f"Deploying {self.bundle_dir}...")
-        # _progress_begin() bumps the generation, so everything below belongs
-        # to this attempt.
-        self._progress_begin()
         # Nothing else disables the button until the first SSH step starts, and
         # the checks before it take seconds.
         self.btn_deploy.setEnabled(False)
-        # A Qt application first makes sure the panel can run it at all (see
-        # qt_deploy.py); that stage goes on to the dependency scan itself.
-        if not self._start_qt_runtime_stage():
-            self._start_dependency_scan()
-
-    # ------------------------------------------------------------------
-    # Dependency pre-flight
-    # ------------------------------------------------------------------
-
-    def _start_dependency_scan(self) -> None:
-        """Read what the application imports, off the UI thread."""
-        self._progress_busy("Reading the application's imports...")
-        worker = DependencyWorker(self.bundle_dir, parent=self)
-        self._dep_worker = worker
-        worker.done.connect(self._on_deps_scanned)
-        worker.failed.connect(self._on_dep_scan_failed)
-        worker.start()
-
-    def _release_dep_worker(self) -> None:
-        """Let go of the scanning thread once it has reported."""
-        worker = getattr(self, "_dep_worker", None)
-        if worker is not None:
-            worker.wait(2000)
-            self._dep_worker = None
-
-    def _qt_binding(self) -> str:
-        """Return the binding this bundle runs under, defaulting to PySide6."""
-        return (self.current_manifest or {}).get("qt_binding", "pyside6")
-
-    def _on_dep_scan_failed(self, message: str) -> None:
-        """A scan is a convenience; never let it stop a deploy that would work."""
-        self._release_dep_worker()
-        self.log(f"Could not read the application's imports: {message}")
-        self._begin_packaging()
-
-    def _on_deps_scanned(self, pairs) -> None:
-        """Ask the panel whether it can import everything the bundle needs."""
-        self._release_dep_worker()
-        self._dependencies = [(str(m), str(d)) for m, d in pairs]
-        if not self._dependencies:
-            self.log("Dependencies: nothing beyond the standard library and Qt.")
-            self._begin_packaging()
-            return
-
-        listed = ", ".join(
-            module if module == distribution else f"{module} ({distribution})"
-            for module, distribution in self._dependencies
-        )
-        self.log(f"Dependencies this app imports: {listed}")
-        self._progress_busy("Checking dependencies on the panel...")
-        self._deps_missing = []
-        self.run_ssh_worker(
-            build_ssh_cmd(
-                self.inp_host.text().strip(), self.inp_user.text().strip(),
-                self.ssh_port(), self.inp_key.text().strip(),
-                build_dep_check_command(
-                    [module for module, _ in self._dependencies], self._qt_binding()
-                ),
-            ),
-            "Dependencies", self._on_deps_checked, timeout_s=SSH_TEST_TIMEOUT_S,
-            line_hook=self._note_dep_line,
-        )
-
-    def _note_dep_line(self, line: str) -> None:
-        """Collect the per-module verdicts from the panel's reply."""
-        parts = line.split()
-        if len(parts) == 3 and parts[0] == "DEP" and parts[2] == "missing":
-            self._deps_missing.append(parts[1])
-
-    def _on_deps_checked(self, code: int) -> None:
-        """Decide what to do about anything the panel could not import."""
-        if code != 0:
-            # An unreachable panel will be reported again, in the same words,
-            # by the upload; there is nothing useful to add here.
-            self.log("Could not check the panel's packages; continuing anyway.")
-            self._begin_packaging()
-            return
-
-        if not self._deps_missing:
-            self.log("Dependencies: the panel has all of them.")
-            self._begin_packaging()
-            return
-
-        wanted = [
-            distribution
-            for module, distribution in self._dependencies
-            if module in self._deps_missing
-        ]
-        self.log(f"Dependencies missing on the panel: {', '.join(wanted)}")
-
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Warning)
-        box.setWindowTitle("Packages missing on the panel")
-        box.setText(
-            f"The panel cannot import {len(wanted)} package(s) this application "
-            "needs:\n\n    " + "\n    ".join(wanted) + "\n\n"
-            "Deployed as it is, the application will fail on its first import "
-            "and the panel will roll back."
-        )
-        box.setInformativeText("Install them on the panel now?")
-        install = box.addButton("Install and deploy", QMessageBox.AcceptRole)
-        anyway = box.addButton("Deploy anyway", QMessageBox.DestructiveRole)
-        box.addButton("Cancel", QMessageBox.RejectRole)
-        box.setDefaultButton(install)
-        box.exec()
-        clicked = box.clickedButton()
-
-        if clicked is anyway:
-            self.log("Deploying without the missing packages, at your request.")
-            self._begin_packaging()
-            return
-        if clicked is not install:
-            self.log("Deployment cancelled.")
-            self._progress_cancel("Cancelled -- packages missing on the panel.")
-            self.btn_deploy.setEnabled(self.bundle_dir is not None)
-            return
-
-        self._pip_failed = []
-        self._pip_done = 0
-        self._pip_total = len(wanted)
-        self.log(f"Installing on the panel: {', '.join(wanted)}")
-        # The panel has no route to an index, so the wheels are fetched here
-        # and installed there with pip --no-index (qt_deploy.py).
-        self._start_offline_dep_install(wanted)
-
-    def _note_pip_line(self, line: str) -> None:
-        """Drive the stage line from pip's progress through the list."""
-        text = line.strip()
-        if text.startswith("PIP_START "):
-            self._pip_done += 1
-            name = text.split(None, 1)[1]
-            self._progress_busy(
-                f"Installing {name} ({self._pip_done} of {self._pip_total})..."
-            )
-        elif text.startswith("PIP_FAIL "):
-            self._pip_failed.append(text.split(None, 1)[1])
-
-    def _on_deps_installed(self, code: int) -> None:
-        """Re-import packages after pip; installed does not mean loadable."""
-        if code == 0 and not self._pip_failed:
-            self.log("Package installation finished; verifying imports...")
-            self._deps_missing = []
-            self.run_ssh_worker(
-                build_ssh_cmd(
-                    self.inp_host.text().strip(), self.inp_user.text().strip(),
-                    self.ssh_port(), self.inp_key.text().strip(),
-                    build_dep_check_command(
-                        [module for module, _ in self._dependencies], self._qt_binding()
-                    ),
-                ),
-                "Verify packages", self._on_deps_rechecked,
-                timeout_s=SSH_TEST_TIMEOUT_S, line_hook=self._note_dep_line,
-            )
-            return
-
-        names = ", ".join(self._pip_failed) or "the packages"
-        self._progress_fail(f"Could not install {names} on the panel.")
-        self.log(
-            "The console above has pip's own output. Deploying without them "
-            "would only crash-loop and roll back."
-        )
-        self.btn_deploy.setEnabled(self.bundle_dir is not None)
-
-    def _on_deps_rechecked(self, code: int) -> None:
-        """Package only when every dependency imports after installation."""
-        if code == 0 and not self._deps_missing:
-            self.log(f"Installed and verified {self._pip_total} package(s) on the panel.")
-            self._begin_packaging()
-            return
-        names = ", ".join(self._deps_missing) or "the installed packages"
-        self._progress_fail(f"The panel still cannot import {names} after installation.")
-        self.log(
-            "Installation did not make the package importable. This usually means "
-            "a native shared library required by the Python package is absent."
-        )
-        self.btn_deploy.setEnabled(self.bundle_dir is not None)
-
-    def _begin_packaging(self) -> None:
-        """Pack the bundle for upload, on a worker thread."""
-        import tempfile
-
-        try:
-            out_dir = tempfile.mkdtemp(prefix="hmi-deploy-")
-        except Exception as e:
-            self._progress_fail(f"Could not start the deployment: {e}")
-            self.btn_deploy.setEnabled(self.bundle_dir is not None)
-            return
-
-
-        # The previous deploy's tarball is discarded by the same worker rather
-        # than here: it is up to 500 MB, and deleting it inline is one more
-        # stall on the thread that has to keep the window alive. Every deploy
-        # used to leave its tarball behind, and a working session is many
-        # deploys.
-        discard = getattr(self, "_packaging_dir", None) or ""
-        self._packaging_dir = out_dir
-        self._packaging_generation = self._deploy_generation
-
-        self._package_started = time.monotonic()
-        self._progress_busy("Packaging bundle...")
-        self.log("Packaging bundle (large applications take a few seconds)...")
-        self._package_pulse = QTimer(self)
-        self._package_pulse.setInterval(1000)
-        self._package_pulse.timeout.connect(self._on_package_tick)
-        self._package_pulse.start()
-
-        worker = PackageWorker(self.bundle_dir, out_dir, discard, parent=self)
-        self._package_worker = worker
-        worker.done.connect(self._on_packaged)
-        worker.failed.connect(self._on_package_failed)
-        worker.start()
-
-    def _on_package_tick(self) -> None:
-        """Keep the stage line counting, so a long pack still looks alive."""
-        elapsed = time.monotonic() - self._package_started
-        self.lbl_stage.setText(f"Packaging bundle... ({elapsed:.0f}s)")
-
-    def _release_package_worker(self) -> None:
-        """Stop the elapsed counter and let go of the packaging thread."""
-        pulse = getattr(self, "_package_pulse", None)
-        if pulse is not None:
-            pulse.stop()
-            self._package_pulse = None
-        worker = getattr(self, "_package_worker", None)
-        if worker is not None:
-            # Emitted as run()'s last act, so the thread is microseconds from
-            # returning; Qt aborts the process if it is destroyed still running.
-            worker.wait(2000)
-            self._package_worker = None
-
-    def _on_packaged(self, tar_path: str, sha256_path: str) -> None:
-        """Packaging succeeded: report the artefact and start the upload."""
-        self._release_package_worker()
-        if self._packaging_generation != self._deploy_generation:
-            # A newer deploy owns the window; this tarball is nobody's.
-            self._discard_packaging_dir(os.path.dirname(tar_path))
-            return
-        tar_size = os.path.getsize(tar_path)
-        self.log(
-            f"Packaged to {tar_path} ({tar_size / (1024 * 1024):.1f} MB) "
-            f"in {time.monotonic() - self._package_started:.0f}s"
-        )
-        self._progress_set(
-            PROGRESS_PACKAGED,
-            f"Packaged {tar_size / (1024 * 1024):.1f} MB",
-        )
-        self._start_upload(tar_path, sha256_path, tar_size)
-
-    def _on_package_failed(self, kind: str, message: str) -> None:
-        """Packaging failed: say why, and leave nothing behind."""
-        self._release_package_worker()
-        if self._packaging_generation != self._deploy_generation:
-            return
-        self._discard_packaging_dir()
-        if kind == "too-large":
-            self._progress_fail("Bundle is too large for the panel.")
-            self.log(message)
-            QMessageBox.critical(self, "Bundle too large", message)
-        else:
-            self._progress_fail(f"Could not package the bundle: {message}")
-        self.btn_deploy.setEnabled(self.bundle_dir is not None)
-
-    def _start_upload(self, tar_path: str, sha256_path: str, tar_size: int) -> None:
-        """
-        Sends the packaged bundle to the panel and installs it.
-
-        Args:
-            tar_path: the packaged bundle.
-            sha256_path: its checksum sidecar.
-            tar_size: the tarball's size, for the timeout and the throughput
-                line.
-        """
-        try:
-            host = self.inp_host.text().strip()
-            user = self.inp_user.text().strip()
-            key = self.inp_key.text().strip()
-
-            # This attempt's own state, captured rather than read back later:
-            # by the time a step returns, the window may belong to a newer one.
-            generation = self._deploy_generation
-            packaging_dir = os.path.dirname(tar_path)
-
-            def superseded() -> bool:
-                """True once a later deploy has taken over the window."""
-                return generation != self._deploy_generation
-
-            # Upload allowance scaled to the payload. A slow panel link moving a
-            # large bundle is normal, not a hang; a fixed short timeout would
-            # kill the transfer partway and leave a truncated file in the tmpfs.
-            scp_timeout = SCP_BASE_TIMEOUT_S + int(tar_size / SCP_MIN_BYTES_PER_S)
-
-            # Step 1: upload the bundle. The upload command creates
-            # /tmp/hmi_upload itself, so the transfer is the first thing that
-            # touches the panel.
-            from .ssh import build_scp_cmd
-            tar_name = os.path.basename(tar_path)
-
-            def on_upload(code):
-                if superseded():
-                    return
-                if code != 0:
-                    self._discard_packaging_dir(packaging_dir)
-                    self._progress_fail(self._transport_failure("the bundle upload", code))
-                    return
-                elapsed = max(time.monotonic() - self._upload_started, 1e-6)
-                self.log(
-                    f"Uploaded {tar_size / (1024 * 1024):.1f} MB in {elapsed:.0f}s "
-                    f"({tar_size / elapsed / 1024:.0f} KB/s)."
-                )
-                self._progress_set(PROGRESS_UPLOAD_END, "Uploading checksum...")
-                cmd_scp2 = build_scp_cmd(host, user, self.ssh_port(), key, sha256_path, "/tmp/hmi_upload/")
-                self.run_ssh_worker(cmd_scp2, "SCP sha256", on_scp2, timeout_s=SSH_SHORT_TIMEOUT_S)
-
-            def on_scp2(code):
-                if superseded():
-                    return
-                if code != 0:
-                    self._discard_packaging_dir(packaging_dir)
-                    self._progress_fail(self._transport_failure("the checksum upload", code))
-                    return
-                self._progress_set(PROGRESS_INSTALL_START, "Installing on the panel...")
-                cmd_install = build_ssh_cmd(host, user, self.ssh_port(), key, f"hmi-install install /tmp/hmi_upload/{tar_name}")
-                # The installer blocks for up to its own GUI_READY_TIMEOUT
-                # waiting for the panel to render, then may roll back and
-                # restart again, so it needs far more headroom than a shell
-                # command that answers immediately.
-                self.run_ssh_worker(
-                    cmd_install, "Install", on_install,
-                    timeout_s=INSTALL_TIMEOUT_S, heartbeat_s=5,
-                    line_hook=self._on_install_line,
-                )
-
-            def on_install(code):
-                if superseded():
-                    # Still clean up after ourselves; just do not report.
-                    self._discard_packaging_dir(packaging_dir)
-                    return
-                self._discard_packaging_dir(packaging_dir)
-                if code == 0 and not self._deploy_failed:
-                    self.log("Deployment complete.")
-                    self._deploy_beam.set_active(False)
-                    self._progress_succeed()
-                    self.start_relay()
-                    return
-                if not self._deploy_failed:
-                    # A non-zero exit with no failing STEP line: either the
-                    # installer died before it could report which stage broke,
-                    # or the connection carrying it did.
-                    if code in (-1, 255):
-                        self._progress_fail(self._transport_failure("the install", code))
-                    else:
-                        self._progress_fail(
-                            f"hmi-install exited {code}. See the console for the last step reached."
-                        )
-                if code in (-1, 255):
-                    # The installer did not get to say what it did. It may have
-                    # finished, and it may have swapped the symlink and died
-                    # before the health check could undo it. The panel knows.
-                    self._recover_interrupted_install(
-                        host, user, key, tar_name[: -len(".tar.gz")]
-                    )
-                    return
-                self.start_relay()
-
-            self.log(
-                f"Uploading {tar_size / (1024 * 1024):.1f} MB to {user}@{host} "
-                f"(allowing up to {scp_timeout}s)..."
-            )
-            self._progress_set(PROGRESS_UPLOAD_START, "Uploading bundle...")
-            self._upload_started = time.monotonic()
-            self.run_upload_worker(
-                build_upload_cmd(host, user, self.ssh_port(), key, f"/tmp/hmi_upload/{tar_name}"),
-                tar_path, tar_size, "Upload", on_upload, timeout_s=scp_timeout,
-            )
-
-        except Exception as e:
-            self._discard_packaging_dir(os.path.dirname(tar_path))
-            self._progress_fail(f"Could not start the deployment: {e}")
-            self.btn_deploy.setEnabled(self.bundle_dir is not None)
-
-    def _recover_interrupted_install(
-        self, host: str, user: str, key: str, release: str = ""
-    ) -> None:
-        """
-        Find out what a cut-off install actually left on the panel.
-
-        Args:
-            host, user, key: the same target the install was sent to.
-            release: the release directory this deploy was creating, so the
-                answer can distinguish "it landed" from "something landed".
-
-        The panel decides. If its GUI is up on the release we sent, the deploy
-        succeeded and only the reporting was lost -- which is what a busy panel
-        plus a client-side watchdog produces, and telling the operator it
-        failed would send them to re-deploy something already running. If the
-        GUI is not up, the panel rolls itself back.
-        """
-        self.log("Install was cut off -- asking the panel what state it is in...")
-        self._recovered = ""
-        self._recovered_release = ""
-
-        def note(line: str) -> None:
-            if "HMI_RECOVER=" in line:
-                self._recovered = line.split("HMI_RECOVER=", 1)[1].strip()
-            elif "HMI_CURRENT=" in line:
-                self._recovered_release = line.split("HMI_CURRENT=", 1)[1].strip()
-
-        def done(code: int) -> None:
-            landed = release and self._recovered_release == release
-            if self._recovered == "ok" and landed:
-                self.log(
-                    f"The panel is running {self._recovered_release} and is ready: "
-                    "the deployment landed, only its final report was lost."
-                )
-                self._deploy_failed = False
-                self._progress_succeed()
-            elif self._recovered == "ok":
-                self.log(
-                    f"The panel is running and ready on {self._recovered_release or 'its current release'}; "
-                    "nothing to undo."
-                )
-            elif self._recovered == "rollback":
-                self.log("The panel was rolled back to the previous release.")
-                self._progress_fail(
-                    "Install did not finish; the panel was rolled back to the "
-                    "previous release."
-                )
-            else:
-                self.log(
-                    "Could not confirm the panel's state. Check it with "
-                    "Connect / Test before deploying again."
-                )
-            self.start_relay()
-
-        self.run_ssh_worker(
-            build_ssh_cmd(host, user, self.ssh_port(), key, INSTALL_RECOVERY_COMMAND),
-            "Recover", done, timeout_s=INSTALL_TIMEOUT_S, line_hook=note,
-        )
+        self.deploy.start(self.bundle_dir, self.current_manifest, self._connection())
 
     def on_rollback(self):
         self.save_settings()
@@ -3701,120 +2627,20 @@ class MainWindow(QtRuntimeDeployMixin, QMainWindow):
         key = self.inp_key.text().strip()
         cmd = build_ssh_cmd(host, user, self.ssh_port(), key, "hmi-install rollback")
         # Rollback restarts the GUI on its way out, so it is not instant.
-        self.run_ssh_worker(cmd, "Rollback", timeout_s=INSTALL_TIMEOUT_S)
+        self.transport.run(cmd, "Rollback", timeout_s=INSTALL_TIMEOUT_S)
 
     # ------------------------------------------------------------------
     # Panel logs
     # ------------------------------------------------------------------
 
-    def on_toggle_logs(self) -> None:
-        """Start or stop following the panel's journal."""
-        if self._log_worker is not None:
-            self.stop_logs()
-            return
-
+    def _panel_log_command(self) -> list:
+        """The ssh command that streams the journal, for the connection now set."""
         self.save_settings()
-        self._log_lines = []
-        self.logs_view.setPlaceholderText("Waiting for the panel...")
-        self._render_logs()
-
-        cmd = build_ssh_cmd(
+        return build_ssh_cmd(
             self.inp_host.text().strip(), self.inp_user.text().strip(),
             self.ssh_port(), self.inp_key.text().strip(),
             build_logs_command(LOG_HISTORY_LINES, follow=True),
         )
-        # A follow has no natural end, so the ordinary watchdog would kill it
-        # mid-stream. SshWorker is used directly rather than through
-        # run_ssh_worker: this must not disable the deploy button, must not
-        # touch the link badge, and must not write the journal into the deploy
-        # console.
-        worker = SshWorker(cmd, timeout_s=LOG_FOLLOW_TIMEOUT_S, parent=self)
-        self._log_worker = worker
-        worker.outputLine.connect(self._on_log_line)
-        worker.error.connect(self._on_log_error)
-        worker.finished.connect(self._on_logs_finished)
-        worker.start()
-
-        self.btn_logs_follow.setText("Stop Following")
-        self.log("Following the panel's journal.")
-
-    def stop_logs(self) -> None:
-        """Cancel the follow, if one is running."""
-        worker = self._log_worker
-        if worker is None:
-            return
-        self._log_worker = None
-        try:
-            worker.cancel()
-            worker.wait(2000)
-        except RuntimeError:
-            pass
-        self.btn_logs_follow.setText("Start Following")
-
-    def _on_log_line(self, line: str) -> None:
-        """Keep one journal line, bounded so a long follow cannot grow forever.
-
-        The repaint is coalesced: a follow opens with LOG_HISTORY_LINES at
-        once, and rewriting the whole view per line made that burst O(n^2)
-        and froze the window for seconds.
-        """
-        self._log_lines.append(line)
-        if len(self._log_lines) > LOG_BUFFER_LINES:
-            del self._log_lines[: len(self._log_lines) - LOG_BUFFER_LINES]
-        if not getattr(self, "_log_render_pending", False):
-            self._log_render_pending = True
-            QTimer.singleShot(LOG_RENDER_DELAY_MS, self._flush_log_render)
-
-    def _flush_log_render(self) -> None:
-        self._log_render_pending = False
-        self._render_logs()
-
-    def _on_log_error(self, message: str) -> None:
-        """Report a follow that could not run, in the log view itself."""
-        self._log_lines.append(f"[studio] {message}")
-        self._render_logs()
-
-    def _on_logs_finished(self, code: int) -> None:
-        """The stream ended: the panel dropped, or the user stopped it.
-
-        The thread is waited on before the reference is let go. run() emits
-        this as its last act, so it is microseconds from returning -- but
-        dropping the last reference inside that window destroys a QThread that
-        is still running, and Qt aborts the process when that happens. Every
-        other worker in this window is released the same way; this one was not,
-        which made it the one shaped like the crash the codebase already
-        documents.
-        """
-        worker = self._log_worker
-        if worker is not None:
-            self._log_lines.append(f"[studio] journal stream ended (exit {code})")
-            self._render_logs()
-            worker.wait(2000)
-        self._log_worker = None
-        self.btn_logs_follow.setText("Start Following")
-
-    def on_clear_logs(self) -> None:
-        """Empty the view without stopping the follow."""
-        self._log_lines = []
-        self._render_logs()
-
-    def _render_logs(self) -> None:
-        """Paint the buffer through the filter, staying pinned to the tail.
-
-        Rewriting the whole document keeps filtering and following the same
-        operation: typing a filter re-reads history rather than only applying
-        to lines that arrive next.
-        """
-        needle = self.inp_log_filter.text().strip().lower()
-        lines = (
-            [line for line in self._log_lines if needle in line.lower()]
-            if needle else self._log_lines
-        )
-        scrollbar = self.logs_view.verticalScrollBar()
-        at_tail = scrollbar.value() >= scrollbar.maximum() - 4
-        self.logs_view.setPlainText("\n".join(lines))
-        if at_tail:
-            scrollbar.setValue(scrollbar.maximum())
 
     # ------------------------------------------------------------------
     # Installed releases
@@ -3836,7 +2662,7 @@ class MainWindow(QtRuntimeDeployMixin, QMainWindow):
             self.btn_refresh_releases.setEnabled(True)
             self._render_releases(code == 0)
 
-        self.run_ssh_worker(
+        self.transport.run(
             cmd, "List Releases", callback=on_finished,
             timeout_s=SSH_SHORT_TIMEOUT_S,
             line_hook=self._record_release_line,
@@ -3908,7 +2734,7 @@ class MainWindow(QtRuntimeDeployMixin, QMainWindow):
             build_activate_command(release),
         )
         # Activation restarts the GUI on its way out, as rollback does.
-        self.run_ssh_worker(
+        self.transport.run(
             cmd, "Activate Release",
             callback=lambda code: self.refresh_releases() if code == 0 else None,
             timeout_s=INSTALL_TIMEOUT_S,
@@ -3921,51 +2747,24 @@ class MainWindow(QtRuntimeDeployMixin, QMainWindow):
         user = self.inp_user.text().strip()
         key = self.inp_key.text().strip()
         cmd = build_ssh_cmd(host, user, self.ssh_port(), key, "systemctl restart hmi-ui.service")
-        self.run_ssh_worker(cmd, "Restart GUI", timeout_s=SSH_SHORT_TIMEOUT_S)
+        self.transport.run(cmd, "Restart GUI", timeout_s=SSH_SHORT_TIMEOUT_S)
 
     def _shutdown_transport(self) -> None:
         """
-        End every SSH session this window owns.
-
-        Stopping the senders covers the telemetry relay; the rest of the list
-        is whatever deploy or diagnostic step was still in flight. Each one is
-        a live session on the panel, and the panel's socket-activated dropbear
-        serves 64 at a time and drops every connection past that, so sessions
-        left running by a closing window are eventually paid for by a deploy
-        that cannot connect at all.
+        End every SSH session and thread this window owns.
 
         Never raises: this runs on the way out, and a failure here would only
         replace a clean exit with a crash.
         """
         # The journal follow is a live ssh session like any other, and it is
         # the one most likely to still be open: it runs until stopped.
-        try:
-            self.stop_logs()
-        except Exception:
-            pass
-        try:
-            self._stop_all_senders()
-        except Exception:
-            pass
-        for worker in list(self._ssh_workers):
+        for stop in (self.panel_log.stop, self._stop_all_senders):
             try:
-                worker.cancel()
-                if worker.isRunning():
-                    worker.wait(2000)
+                stop()
             except Exception:
                 pass
-        # Packaging cannot be interrupted safely part-way through a tarball, so
-        # it is waited out rather than cancelled; Qt aborts the process if the
-        # thread is destroyed while it still runs.
-        for name, grace in (("_package_worker", 10000), ("_dep_worker", 10000)):
-            worker = getattr(self, name, None)
-            if worker is None:
-                continue
-            try:
-                if worker.isRunning():
-                    worker.wait(grace)
-            except Exception:
-                pass
+        self.transport.shutdown()
+        self.deploy.shutdown()
 
     def closeEvent(self, event):
         """Release every local/remote telemetry source before closing."""
@@ -3988,7 +2787,7 @@ class MainWindow(QtRuntimeDeployMixin, QMainWindow):
                 return
             self._code_tab.shutdown()
         self._shutdown_transport()
-        self._discard_packaging_dir()
+        self.deploy.discard_packaging_dir()
         self.device_panel.stop_preview()
         # Closed, not just destroyed with this window: its closeEvent cuts the
         # QML warnings hook before the engine tears its items down.

@@ -184,85 +184,73 @@ class LauncherUpload(unittest.TestCase):
         self.assertIn("hmi-gui-launch", str(caught.exception))
 
 
-class FakeWindow(QtRuntimeDeployMixin):
-    """Just enough MainWindow for the stage's decisions."""
+class FakeFlow(QtRuntimeDeployMixin):
+    """Just enough DeployFlow for the stage's decisions."""
+
+    _dialog_parent = None
 
     def __init__(self, manifest):
-        self.current_manifest = manifest
+        self.manifest = manifest
         self.bundle_dir = "/bundle"
-        self._deploy_generation = 1
+        self.connection = ("x", "x", 22, "x")
+        self._generation = 1
         self.calls = []
         self.lines = []
-        self.btn_deploy = mock.Mock()
+        self.stopped = mock.Mock()
+        self._end = mock.Mock()
+        self.transport = mock.Mock()
+        self.transport.run.side_effect = (
+            lambda cmd, desc, callback=None, **kw: self.calls.append(("ssh", desc)))
+        self.transport.describe_failure.side_effect = (
+            lambda what, code: f"{what} failed ({code})")
+        self.progress = mock.Mock()
+        self.progress.fail.side_effect = lambda reason: self.calls.append(("fail", reason))
+        self.progress.cancel.side_effect = lambda reason: self.calls.append(("cancel", reason))
 
     def log(self, text):
         self.lines.append(text)
 
-    def run_ssh_worker(self, cmd, desc, callback=None, **kw):
-        self.calls.append(("ssh", desc))
-
-    def _progress_busy(self, stage):
-        pass
-
-    def _progress_fail(self, reason):
-        self.calls.append(("fail", reason))
-
-    def _progress_cancel(self, reason):
-        self.calls.append(("cancel", reason))
-
-    def _transport_failure(self, what, code):
-        return f"{what} failed ({code})"
-
     def _start_dependency_scan(self):
         self.calls.append(("deps",))
-
-    def ssh_port(self):
-        return 22
-
-    class _Field:
-        def text(self):
-            return "x"
-
-    inp_host = inp_user = inp_key = _Field()
 
 
 class StageDecisions(unittest.TestCase):
     """What the stage does with the panel's answer."""
 
     def answered(self, manifest, have, rechecked=False):
-        window = FakeWindow(manifest)
-        self.assertTrue(window._start_qt_runtime_stage())
-        window._qt_have = dict(have)
-        window._qt_rechecked = rechecked
-        return window
+        flow = FakeFlow(manifest)
+        self.assertTrue(flow._start_qt_runtime_stage())
+        flow._qt_have = dict(have)
+        flow._qt_rechecked = rechecked
+        return flow
 
     ALL = {"weston": True, "launcher": True, "installer": True, "python": True, "qt": True}
 
     def test_edsui_bundle_skips_the_stage(self):
-        self.assertFalse(FakeWindow({"runtime": "edsui"})._start_qt_runtime_stage())
+        self.assertFalse(FakeFlow({"runtime": "edsui"})._start_qt_runtime_stage())
 
     def test_nothing_missing_goes_straight_to_dependencies(self):
-        window = self.answered({"runtime": "python"}, self.ALL)
-        window._on_qt_runtime_checked(0)
-        self.assertIn(("deps",), window.calls)
+        flow = self.answered({"runtime": "python"}, self.ALL)
+        flow._on_qt_runtime_checked(0)
+        self.assertIn(("deps",), flow.calls)
 
     def test_no_weston_is_a_clear_failure(self):
-        window = self.answered({"runtime": "python"}, {**self.ALL, "weston": False})
-        window._on_qt_runtime_checked(0)
-        self.assertEqual(window.calls[-1][0], "fail")
-        self.assertIn("weston", window.calls[-1][1])
+        flow = self.answered({"runtime": "python"}, {**self.ALL, "weston": False})
+        flow._on_qt_runtime_checked(0)
+        self.assertEqual(flow.calls[-1][0], "fail")
+        self.assertIn("weston", flow.calls[-1][1])
 
     def test_still_missing_after_install_fails_instead_of_looping(self):
-        window = self.answered(
+        flow = self.answered(
             {"runtime": "python", "qt_binding": "pyside2"},
             {**self.ALL, "qt": False}, rechecked=True,
         )
-        window._on_qt_runtime_checked(0)
-        self.assertEqual(window.calls[-1][0], "fail")
-        self.assertIn("qt", window.calls[-1][1])
+        flow._on_qt_runtime_checked(0)
+        self.assertEqual(flow.calls[-1][0], "fail")
+        self.assertIn("qt", flow.calls[-1][1])
 
     def test_missing_pieces_are_installed_in_order_after_consent(self):
-        window = self.answered(
+        flow = self.answered(
             {"runtime": "python", "qt_binding": "pyside2"},
             {**self.ALL, "launcher": False, "qt": False},
         )
@@ -270,21 +258,21 @@ class StageDecisions(unittest.TestCase):
                 mock.patch.object(QtRuntimeDeployMixin, "_qt_next_step") as next_step:
             box = box_cls.return_value
             box.clickedButton.return_value = box.addButton.return_value
-            window._on_qt_runtime_checked(0)
-        self.assertEqual(window._qt_steps, ["launcher", "runtime"])
+            flow._on_qt_runtime_checked(0)
+        self.assertEqual(flow._qt_steps, ["launcher", "runtime"])
         next_step.assert_called_once()
 
     def test_declining_cancels(self):
-        window = self.answered({"runtime": "python"}, {**self.ALL, "installer": False})
+        flow = self.answered({"runtime": "python"}, {**self.ALL, "installer": False})
         with mock.patch.object(qt_deploy, "QMessageBox") as box_cls:
             box_cls.return_value.clickedButton.return_value = object()
-            window._on_qt_runtime_checked(0)
-        self.assertEqual(window.calls[-1][0], "cancel")
+            flow._on_qt_runtime_checked(0)
+        self.assertEqual(flow.calls[-1][0], "cancel")
 
     def test_an_unreachable_panel_fails_the_stage(self):
-        window = self.answered({"runtime": "python"}, {})
-        window._on_qt_runtime_checked(255)
-        self.assertEqual(window.calls[-1][0], "fail")
+        flow = self.answered({"runtime": "python"}, {})
+        flow._on_qt_runtime_checked(255)
+        self.assertEqual(flow.calls[-1][0], "fail")
 
 
 if __name__ == "__main__":

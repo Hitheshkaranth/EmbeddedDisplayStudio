@@ -841,7 +841,7 @@ class AgentPanel(QWidget):
         """Open the "Manage connections" dialog from the model menu. Saved
         connections refresh the provider list; on close the panel refreshes its
         agent model list from the store's default."""
-        from tools.hmi_deployer.connections import ConnectionsDialog, opencode_model_label
+        from designer.ide.connections import ConnectionsDialog, opencode_model_label
         store = self._connections_store()
         before = [vars(c) for c in store.list()], store.default_for("agent")
         dialog = ConnectionsDialog(store, self)
@@ -862,7 +862,7 @@ class AgentPanel(QWidget):
     def _connections_store(self):
         """The shared ConnectionStore (created on first use)."""
         if self._connections is None:
-            from tools.hmi_deployer.connections import ConnectionStore
+            from designer.ide.connections import ConnectionStore
             self._connections = ConnectionStore()
         return self._connections
 

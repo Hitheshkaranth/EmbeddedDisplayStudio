@@ -3,7 +3,7 @@
 Validate -> Package -> Transfer -> Activate, each a bar, a name and a line
 of detail, in one of four states: waiting, running, done, failed. The
 Studio drives it from the same calls that move its progress bar
-(MainWindow._progress_*), so the steps can never disagree with the bar.
+(DeployProgress), so the steps can never disagree with the bar.
 """
 from __future__ import annotations
 

@@ -115,7 +115,7 @@ class DisconnectTests(unittest.TestCase):
         window = self.window
         window._set_link_state("connecting")
         worker = _FakeWorker()
-        window._ssh_workers.append(worker)
+        window.transport.workers.append(worker)
         window.disconnect_panel()
         self.assertTrue(worker.cancelled)
         self.assertEqual(window._link_state, "idle")

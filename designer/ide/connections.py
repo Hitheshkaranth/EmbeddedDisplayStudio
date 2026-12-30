@@ -1,4 +1,4 @@
-"""tools/hmi_deployer/connections.py -- the model endpoints a design uses.
+"""designer/ide/connections.py -- the model endpoints a design uses.
 
 One list of AI model connections, shared by the AI Design tab and the Code
 agent (agent_panel.py): AI Design picks one for its provider, the Code agent
@@ -108,7 +108,6 @@ class ConnectionStore:
 
     def update(self, conn: Connection) -> None:
         """Replace the connection with the same name, or add it when absent."""
-        self._check_name(conn.name)
         conns = self.list()
         for i, c in enumerate(conns):
             if c.name == conn.name:
